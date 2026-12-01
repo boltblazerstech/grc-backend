@@ -3,8 +3,11 @@ package com.company.grc.controller;
 import com.company.grc.dto.MsmeDto;
 import com.company.grc.service.MsmeService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/v1/msme")
@@ -15,28 +18,41 @@ public class MsmeController {
     private final MsmeService msmeService;
 
     /**
-     * Database-First MSME lookup for a vendor GSTIN.
-     * Checks local database first (0 cost). If missing, runs automated fetch subject to 50 hits/day cap.
+     * Database-First MSME lookup by 10-character PAN.
+     * Checks local database first (0 cost). If missing, runs RPACPC PAN-to-MSME (bv008) subject to 50 hits/day cap.
      */
-    @GetMapping("/{gstin}")
-    public ResponseEntity<MsmeDto.MsmeDetailsResponse> getMsmeDetails(
-            @PathVariable String gstin,
+    @GetMapping("/pan/{pan}")
+    public ResponseEntity<MsmeDto.MsmeDetailsResponse> getMsmeDetailsByPan(
+            @PathVariable String pan,
             @RequestParam(defaultValue = "false") boolean forceRefresh) {
 
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, false, forceRefresh);
-        return ResponseEntity.ok(response);
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, false, forceRefresh);
+        return toHttpResponse(response);
     }
 
     /**
-     * Manual "Refresh MSME" trigger for a vendor.
-     * Bypasses the 50 hits/day automated limit and forces a fresh external API sync.
+     * Database-First MSME lookup via JSON body: {"pan_number": "ABCDE1234F"}.
      */
-    @PostMapping("/refresh/{gstin}")
-    public ResponseEntity<MsmeDto.MsmeDetailsResponse> manualRefreshMsme(
-            @PathVariable String gstin) {
+    @PostMapping("/pan")
+    public ResponseEntity<MsmeDto.MsmeDetailsResponse> lookupMsmeByPanBody(
+            @RequestBody(required = false) MsmeDto.PanLookupRequest request,
+            @RequestParam(defaultValue = "false") boolean forceRefresh) {
 
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, true, true);
-        return ResponseEntity.ok(response);
+        String pan = request != null ? request.getPanNumber() : null;
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, false, forceRefresh);
+        return toHttpResponse(response);
+    }
+
+    /**
+     * Manual "Refresh MSME" trigger for a PAN.
+     * Bypasses the 50 hits/day automated limit and forces a fresh external RPACPC API sync.
+     */
+    @PostMapping("/refresh/pan/{pan}")
+    public ResponseEntity<MsmeDto.MsmeDetailsResponse> manualRefreshMsmeByPan(
+            @PathVariable String pan) {
+
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, true, true);
+        return toHttpResponse(response);
     }
 
     /**
@@ -49,6 +65,31 @@ public class MsmeController {
     }
 
     /**
+     * Database-First MSME lookup for a vendor GSTIN.
+     * Checks local database first (0 cost). If missing, runs automated fetch subject to 50 hits/day cap.
+     */
+    @GetMapping("/{gstin}")
+    public ResponseEntity<MsmeDto.MsmeDetailsResponse> getMsmeDetails(
+            @PathVariable String gstin,
+            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, false, forceRefresh);
+        return toHttpResponse(response);
+    }
+
+    /**
+     * Manual "Refresh MSME" trigger for a vendor GSTIN.
+     * Bypasses the 50 hits/day automated limit and forces a fresh external API sync.
+     */
+    @PostMapping("/refresh/{gstin}")
+    public ResponseEntity<MsmeDto.MsmeDetailsResponse> manualRefreshMsme(
+            @PathVariable String gstin) {
+
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, true, true);
+        return toHttpResponse(response);
+    }
+
+    /**
      * Seeds or updates a local test MSME record directly in the database.
      * Useful for testing the Database-First architecture and UI without calling external APIs.
      */
@@ -57,6 +98,24 @@ public class MsmeController {
             @RequestBody MsmeDto.SeedMsmeRequest request) {
 
         MsmeDto.MsmeDetailsResponse response = msmeService.seedTestMsmeRecord(request);
+        return ResponseEntity.ok(response);
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException ex) {
+        return ResponseEntity.badRequest().body(Map.of(
+                "error", "Bad Request",
+                "message", ex.getMessage() != null ? ex.getMessage() : "Invalid MSME lookup request."
+        ));
+    }
+
+    private ResponseEntity<MsmeDto.MsmeDetailsResponse> toHttpResponse(MsmeDto.MsmeDetailsResponse response) {
+        if (response != null && "BLOCKED_LIMIT".equals(response.getSource())) {
+            return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(response);
+        }
+        if (response != null && "API_ERROR".equals(response.getSource())) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY).body(response);
+        }
         return ResponseEntity.ok(response);
     }
 }

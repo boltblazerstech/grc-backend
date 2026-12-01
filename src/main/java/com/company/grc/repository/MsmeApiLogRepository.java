@@ -16,6 +16,8 @@ public interface MsmeApiLogRepository extends JpaRepository<MsmeApiLogEntity, Lo
 
     long countByCallDateAndCallType(LocalDate callDate, String callType);
 
+    long countByCallDateAndCallTypeAndStatusNot(LocalDate callDate, String callType, String status);
+
     long countByCallDate(LocalDate callDate);
 
     List<MsmeApiLogEntity> findByCallDateBetweenOrderByCallTimestampDesc(LocalDate fromDate, LocalDate toDate);

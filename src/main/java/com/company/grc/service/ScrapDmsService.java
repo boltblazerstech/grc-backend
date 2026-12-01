@@ -56,7 +56,7 @@ public class ScrapDmsService {
 
         Optional<MsmeDetailsEntity> msmeOpt = msmeDetailsRepository.findByGstinIgnoreCase(cleanGstin);
         if (msmeOpt.isEmpty()) {
-            msmeOpt = msmeDetailsRepository.findByPanNumberIgnoreCase(pan);
+            msmeOpt = msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(pan);
         }
 
         if (msmeOpt.isPresent()) {

@@ -13,5 +13,7 @@ public interface MsmeDetailsRepository extends JpaRepository<MsmeDetailsEntity, 
 
     Optional<MsmeDetailsEntity> findByPanNumberIgnoreCase(String panNumber);
 
+    Optional<MsmeDetailsEntity> findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(String panNumber);
+
     boolean existsByGstinIgnoreCase(String gstin);
 }

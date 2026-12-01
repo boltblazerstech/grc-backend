@@ -1,5 +1,7 @@
 package com.company.grc.dto;
 
+import com.fasterxml.jackson.annotation.JsonAlias;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -16,6 +18,16 @@ public class MsmeDto {
     @NoArgsConstructor
     @AllArgsConstructor
     @Builder
+    public static class PanLookupRequest {
+        @JsonProperty("pan_number")
+        @JsonAlias({"panNumber", "pan", "panNo"})
+        private String panNumber;
+    }
+
+    @Data
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
     public static class MsmeDetailsResponse {
         private String gstin;
         private String panNumber;
@@ -25,12 +37,19 @@ public class MsmeDto {
         private String enterpriseType; // Micro, Small, Medium
         private String organizationType;
         private String majorActivity; // Services, Manufacturing
+        private String dateOfIncorporation;
+        private String dateOfCommencement;
         private String dateOfUdyamRegistration;
+        private String socialCategory;
+        private String dic;
+        private String msmeDi;
         private String state;
         private String district;
         private String pincode;
+        private String mobile;
+        private String email;
         private LocalDateTime lastFetchedAt;
-        private String source; // 'DATABASE' (0 cost) or 'EXTERNAL_API'
+        private String source; // 'DATABASE', 'RPACPC_BV008', 'BLOCKED_LIMIT', 'API_ERROR'
         private boolean fromDatabase;
         private long dailyAutoQuotaRemaining;
         private String message;

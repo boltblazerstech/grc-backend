@@ -20,7 +20,7 @@ public class MsmeDetailsEntity {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
 
-    @Column(name = "gstin", nullable = false, unique = true, length = 15)
+    @Column(name = "gstin", unique = true, length = 15)
     private String gstin;
 
     @Column(name = "pan_number", nullable = false, length = 10)

@@ -43,6 +43,10 @@ public class GrcApplication {
                 System.out.println("[GrcApplication] Verifying database schema for recent manual migrations...");
                 // Add is_trashed column if Flyway was disabled
                 jdbcTemplate.execute("ALTER TABLE gst_details ADD COLUMN IF NOT EXISTS is_trashed BOOLEAN DEFAULT FALSE;");
+                // Allow PAN-only records in msme_details where GSTIN is not provided
+                try {
+                    jdbcTemplate.execute("ALTER TABLE msme_details ALTER COLUMN gstin DROP NOT NULL;");
+                } catch (Exception ignored) {}
 
                 // Part 2: Create clients and client_vendor_mappings tables if Flyway was disabled
                 jdbcTemplate.execute("CREATE TABLE IF NOT EXISTS clients (" +

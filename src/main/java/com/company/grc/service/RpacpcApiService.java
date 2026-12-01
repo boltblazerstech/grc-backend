@@ -1,6 +1,7 @@
 package com.company.grc.service;
 
 import com.company.grc.dto.RpacpcGstDto;
+import com.company.grc.dto.RpacpcMsmeDto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -10,17 +11,24 @@ import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
 import java.time.LocalDate;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
 
 @Service
 public class RpacpcApiService {
+
+    private static final String CONSENT_TEXT =
+            "I hear by declare my consent agreement for fetching my information via RPACPC API";
+    private static final Pattern PAN_PATTERN = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]{1}$");
 
     @Value("${rpacpc.base-url:https://api.rpacpc.com}")
     private String baseUrl;
 
     @Value("${rpacpc.gst-endpoint:/services/bv010}")
     private String gstEndpoint;
+
+    @Value("${rpacpc.msme-endpoint:/services/bv008}")
+    private String msmeEndpoint;
 
     @Value("${rpacpc.token:}")
     private String token;
@@ -34,7 +42,7 @@ public class RpacpcApiService {
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    // In-memory cost control daily hit tracker
+    // In-memory cost control daily hit tracker for bv010 (bv008 uses DB-backed limit in MsmeService)
     private volatile LocalDate currentDay = LocalDate.now();
     private final AtomicInteger dailyHits = new AtomicInteger(0);
 
@@ -50,8 +58,49 @@ public class RpacpcApiService {
         }
     }
 
+    private JsonNode postToRpacpc(String endpoint, Object payload, String apiLabel) {
+        if (token == null || token.isBlank() || secretKey == null || secretKey.isBlank()) {
+            throw new IllegalStateException("RPACPC credentials (token or secretKey) are missing.");
+        }
+
+        String normalizedPath = endpoint.startsWith("/") ? endpoint : "/" + endpoint;
+        String targetUrl = baseUrl.replaceAll("/+$", "") + normalizedPath;
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("token", token.trim());
+        headers.set("secretkey", secretKey.trim());
+
+        HttpEntity<Object> entity = new HttpEntity<>(payload, headers);
+
+        try {
+            ResponseEntity<String> response = restTemplate.postForEntity(targetUrl, entity, String.class);
+            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                throw new RuntimeException("RPACPC " + apiLabel + " returned HTTP " + response.getStatusCode());
+            }
+            JsonNode root = objectMapper.readTree(response.getBody());
+            String status = root.path("status").asText("");
+            if ("UNAUTHORISED".equalsIgnoreCase(status) || "UNAUTHORIZED".equalsIgnoreCase(status)) {
+                throw new RuntimeException("RPACPC " + apiLabel + " unauthorized: " + root.path("message").asText("Not Authorized"));
+            }
+            return root;
+        } catch (HttpStatusCodeException e) {
+            String respBody = e.getResponseBodyAsString();
+            throw new RuntimeException("RPACPC " + apiLabel + " error (" + e.getStatusCode() + "): "
+                    + (respBody.isBlank() ? e.getMessage() : respBody));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("RPACPC " + apiLabel + " invocation failed: " + e.getMessage(), e);
+        }
+    }
+
+    private String generateRequestId() {
+        return System.currentTimeMillis() + String.valueOf((int) (Math.random() * 1000));
+    }
+
     /**
-     * Calls the RPACPC GST Details Advance API.
+     * Calls the RPACPC GST Details Advance API (bv010).
      * Enforces daily hit limits and returns parsed JsonNode payload.
      */
     public JsonNode fetchGstDetails(String gstin) {
@@ -59,25 +108,12 @@ public class RpacpcApiService {
             throw new IllegalArgumentException("GSTIN cannot be empty");
         }
         String cleanGstin = gstin.trim().toUpperCase();
-
-        if (token == null || token.isBlank() || secretKey == null || secretKey.isBlank()) {
-            throw new IllegalStateException("RPACPC credentials (token or secretKey) are missing.");
-        }
-
         enforceDailyCap();
 
-        String targetUrl = baseUrl.replaceAll("/+$", "") + (gstEndpoint.startsWith("/") ? gstEndpoint : "/" + gstEndpoint);
-
-        HttpHeaders headers = new HttpHeaders();
-        headers.setContentType(MediaType.APPLICATION_JSON);
-        headers.set("token", token.trim());
-        headers.set("secretkey", secretKey.trim());
-
-        String requestId = String.valueOf(System.currentTimeMillis()) + (int)(Math.random() * 1000);
         RpacpcGstDto.RequestPayload payload = RpacpcGstDto.RequestPayload.builder()
-                .request_id(requestId)
+                .request_id(generateRequestId())
                 .consent("Y")
-                .consent_text("I hear by declare my consent agreement for fetching my information via RPACPC API")
+                .consent_text(CONSENT_TEXT)
                 .gstNumber(cleanGstin)
                 .hsnDetails(true)
                 .branchDetails(true)
@@ -86,21 +122,30 @@ public class RpacpcApiService {
                 .liabilityPaidDetails(true)
                 .build();
 
-        HttpEntity<RpacpcGstDto.RequestPayload> entity = new HttpEntity<>(payload, headers);
+        return postToRpacpc(gstEndpoint, payload, "GST (bv010)");
+    }
 
-        try {
-            ResponseEntity<String> response = restTemplate.postForEntity(targetUrl, entity, String.class);
-            if (response.getStatusCode().is2xxSuccessful() && response.getBody() != null) {
-                return objectMapper.readTree(response.getBody());
-            } else {
-                throw new RuntimeException("RPACPC API returned HTTP " + response.getStatusCode());
-            }
-        } catch (HttpStatusCodeException e) {
-            String respBody = e.getResponseBodyAsString();
-            throw new RuntimeException("RPACPC API error (" + e.getStatusCode() + "): " + (respBody.isBlank() ? e.getMessage() : respBody));
-        } catch (Exception e) {
-            throw new RuntimeException("RPACPC API invocation failed: " + e.getMessage(), e);
+    /**
+     * Calls the RPACPC PAN to Udyam / MSME Details API (bv008).
+     * Note: Persistent DB-First cache and 50/day auto quota are enforced in MsmeService before invoking this.
+     */
+    public JsonNode fetchMsmeByPan(String panNumber) {
+        if (panNumber == null || panNumber.trim().isBlank()) {
+            throw new IllegalArgumentException("PAN number cannot be empty");
         }
+        String cleanPan = panNumber.trim().toUpperCase();
+        if (!PAN_PATTERN.matcher(cleanPan).matches()) {
+            throw new IllegalArgumentException("Invalid PAN format: " + cleanPan);
+        }
+
+        RpacpcMsmeDto.RequestPayload payload = RpacpcMsmeDto.RequestPayload.builder()
+                .request_id(generateRequestId())
+                .consent("Y")
+                .consent_text(CONSENT_TEXT)
+                .pan_number(cleanPan)
+                .build();
+
+        return postToRpacpc(msmeEndpoint, payload, "MSME (bv008)");
     }
 
     public int getRemainingDailyQuota() {
