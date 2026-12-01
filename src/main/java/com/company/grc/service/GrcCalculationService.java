@@ -2,6 +2,7 @@ package com.company.grc.service;
 
 import com.company.grc.config.GrcScoreConfig;
 import com.company.grc.dto.ApiDto;
+import com.company.grc.dto.MsmeDto;
 import com.company.grc.entity.GrcScoreEntity;
 import com.company.grc.entity.GstDetailsEntity;
 import com.company.grc.repository.GrcScoreRepository;
@@ -42,6 +43,7 @@ public class GrcCalculationService {
     private final HsnCategoryRepository hsnCategoryRepository;
     private final Gstr7FilingDetailRepository gstr7FilingDetailRepository;
     private final Gstr7ReviewRepository gstr7ReviewRepository;
+    private final MsmeService msmeService;
 
     @org.springframework.beans.factory.annotation.Value("${app.frontend.url:https://grc.scrapli.in}")
     private String frontendBaseUrl;
@@ -64,7 +66,8 @@ public class GrcCalculationService {
             PanHsnConfigRepository panHsnConfigRepository,
             HsnCategoryRepository hsnCategoryRepository,
             Gstr7FilingDetailRepository gstr7FilingDetailRepository,
-            Gstr7ReviewRepository gstr7ReviewRepository) {
+            Gstr7ReviewRepository gstr7ReviewRepository,
+            MsmeService msmeService) {
         this.gstFetchService = gstFetchService;
         this.ruleEngine = ruleEngine;
         this.grcScoreRepository = grcScoreRepository;
@@ -74,6 +77,7 @@ public class GrcCalculationService {
         this.hsnCategoryRepository = hsnCategoryRepository;
         this.gstr7FilingDetailRepository = gstr7FilingDetailRepository;
         this.gstr7ReviewRepository = gstr7ReviewRepository;
+        this.msmeService = msmeService;
     }
 
     /**
@@ -98,20 +102,18 @@ public class GrcCalculationService {
             }
         });
 
-        // Return existing score without re-calling API
+        // Return existing score without re-calling GST API; MSME check remains DB-first (50/day auto cap)
         Optional<GrcScoreEntity> existingScoreOpt = grcScoreRepository.findById(trimmedGstin);
         if (existingScoreOpt.isPresent()) {
             GrcScoreEntity existingScore = existingScoreOpt.get();
-            String gstr7Status = gstDetailsRepository.findById(trimmedGstin)
-                    .map(d -> buildGstr7FilingStatus(d.getGstr7Status(), d.getGstr7DelayCount(), d.getGstr7MissedCount()))
-                    .orElse("NA");
-            return ApiDto.GrcResponse.builder()
-                    .gstin(trimmedGstin)
-                    .grcScore(existingScore.getScore())
-                    .calculatedAt(existingScore.getCalculatedAt())
-                    .gstr7FilingStatus(gstr7Status)
-                    .reportUrl(buildReportUrl(trimmedGstin))
-                    .build();
+            GstDetailsEntity existingDetails = gstDetailsRepository.findById(trimmedGstin).orElse(null);
+            return buildGrcResponse(
+                    trimmedGstin,
+                    existingScore.getScore(),
+                    existingScore.getCalculatedAt(),
+                    existingDetails,
+                    fetchMsmeSafely(trimmedGstin)
+            );
         }
 
         // New GSTIN — fetch from Deepvue API (creates error stub on failure)
@@ -125,13 +127,13 @@ public class GrcCalculationService {
                     .updatedBy("Error-Default")
                     .build();
             grcScoreRepository.save(errorScore);
-            return ApiDto.GrcResponse.builder()
-                    .gstin(trimmedGstin)
-                    .grcScore(config.DUMMY_DEFAULT_SCORE)
-                    .calculatedAt(errorScore.getCalculatedAt())
-                    .gstr7FilingStatus(buildGstr7FilingStatus(details.getGstr7Status(), details.getGstr7DelayCount(), details.getGstr7MissedCount()))
-                    .reportUrl(buildReportUrl(trimmedGstin))
-                    .build();
+            return buildGrcResponse(
+                    trimmedGstin,
+                    config.DUMMY_DEFAULT_SCORE,
+                    errorScore.getCalculatedAt(),
+                    details,
+                    fetchMsmeSafely(trimmedGstin)
+            );
         }
 
         recalculateStoredScore(trimmedGstin);
@@ -139,13 +141,13 @@ public class GrcCalculationService {
                 .orElseThrow(() -> new RuntimeException("Score not found after recalculation for: " + trimmedGstin));
         GstDetailsEntity freshDetails = gstDetailsRepository.findById(trimmedGstin).orElse(details);
 
-        return ApiDto.GrcResponse.builder()
-                .gstin(trimmedGstin)
-                .grcScore(scoreEntity.getScore())
-                .calculatedAt(scoreEntity.getCalculatedAt())
-                .gstr7FilingStatus(buildGstr7FilingStatus(freshDetails.getGstr7Status(), freshDetails.getGstr7DelayCount(), freshDetails.getGstr7MissedCount()))
-                .reportUrl(buildReportUrl(trimmedGstin))
-                .build();
+        return buildGrcResponse(
+                trimmedGstin,
+                scoreEntity.getScore(),
+                scoreEntity.getCalculatedAt(),
+                freshDetails,
+                fetchMsmeSafely(trimmedGstin)
+        );
     }
 
     @Transactional
@@ -157,15 +159,49 @@ public class GrcCalculationService {
                 .orElseThrow(() -> new RuntimeException("Score not found after recalculation for: " + gstin));
         GstDetailsEntity details = gstDetailsRepository.findById(gstin).orElse(null);
 
+        return buildGrcResponse(
+                gstin,
+                scoreEntity.getScore(),
+                scoreEntity.getCalculatedAt(),
+                details,
+                fetchMsmeSafely(gstin)
+        );
+    }
+
+    private ApiDto.GrcResponse buildGrcResponse(String gstin,
+                                                Integer score,
+                                                LocalDateTime calculatedAt,
+                                                GstDetailsEntity details,
+                                                MsmeDto.MsmeDetailsResponse msme) {
+        String gstr7Status = details != null
+                ? buildGstr7FilingStatus(details.getGstr7Status(), details.getGstr7DelayCount(), details.getGstr7MissedCount())
+                : "NA";
         return ApiDto.GrcResponse.builder()
                 .gstin(gstin)
-                .grcScore(scoreEntity.getScore())
-                .calculatedAt(scoreEntity.getCalculatedAt())
-                .gstr7FilingStatus(details != null
-                        ? buildGstr7FilingStatus(details.getGstr7Status(), details.getGstr7DelayCount(), details.getGstr7MissedCount())
-                        : "NA")
+                .grcScore(score)
+                .calculatedAt(calculatedAt)
+                .gstr7FilingStatus(gstr7Status)
                 .reportUrl(buildReportUrl(gstin))
+                .msme(msme)
                 .build();
+    }
+
+    private MsmeDto.MsmeDetailsResponse fetchMsmeSafely(String gstin) {
+        try {
+            return msmeService.getMsmeDetails(gstin, false, false);
+        } catch (Exception ex) {
+            log.warn("MSME lookup failed gracefully for GSTIN {} during GRC calculation: {}", gstin, ex.getMessage());
+            String cleanGstin = gstin != null ? gstin.trim().toUpperCase(java.util.Locale.ROOT) : null;
+            String pan = (cleanGstin != null && cleanGstin.length() >= 12) ? cleanGstin.substring(2, 12) : null;
+            return MsmeDto.MsmeDetailsResponse.builder()
+                    .gstin(cleanGstin)
+                    .panNumber(pan)
+                    .msmeStatus("DATA_UNAVAILABLE")
+                    .fromDatabase(false)
+                    .source("MSME_LOOKUP_ERROR")
+                    .message("MSME details temporarily unavailable: " + ex.getMessage())
+                    .build();
+        }
     }
 
     /** Formats the human-readable GSTR-7 filing status string for API consumers. */

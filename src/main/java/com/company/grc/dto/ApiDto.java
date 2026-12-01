@@ -27,6 +27,7 @@ public class ApiDto {
         private LocalDateTime calculatedAt;
         private String gstr7FilingStatus;
         private String reportUrl;
+        private MsmeDto.MsmeDetailsResponse msme;
     }
 
     @Data
