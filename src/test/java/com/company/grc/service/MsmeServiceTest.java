@@ -68,6 +68,7 @@ public class MsmeServiceTest {
         msmeService = new MsmeService(msmeDetailsRepository, msmeApiLogRepository, rpacpcApiService, noopTxManager);
         mockMvc = MockMvcBuilders.standaloneSetup(new MsmeController(msmeService)).build();
 
+        when(rpacpcApiService.hasCredentials()).thenReturn(true);
         when(msmeDetailsRepository.save(any(MsmeDetailsEntity.class)))
                 .thenAnswer(inv -> inv.getArgument(0));
     }
@@ -93,7 +94,7 @@ public class MsmeServiceTest {
 
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.of(cached));
-        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(any(), eq("AUTO"), eq("LIMIT_REACHED")))
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
                 .thenReturn(3L);
 
         MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("abcde1234f", false, false);
@@ -105,8 +106,8 @@ public class MsmeServiceTest {
         assertEquals("UDYAM-MH-01-0001234", res.getUdyamNumber());
         assertEquals("01/04/2018", res.getDateOfIncorporation());
         assertEquals("General", res.getSocialCategory());
-        assertEquals(47L, res.getDailyAutoQuotaRemaining());
-        verifyNoInteractions(rpacpcApiService);
+        assertEquals(49L, res.getDailyAutoQuotaRemaining());
+        verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
     }
 
     @Test
@@ -142,7 +143,7 @@ public class MsmeServiceTest {
 
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.empty());
-        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(any(), eq("AUTO"), eq("LIMIT_REACHED")))
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
                 .thenReturn(12L);
         when(rpacpcApiService.fetchMsmeByPan("ABCDE1234F")).thenReturn(jsonNode);
 
@@ -151,7 +152,7 @@ public class MsmeServiceTest {
         assertFalse(res.isFromDatabase());
         assertEquals("RPACPC_BV008", res.getSource());
         assertEquals("VERIFIED", res.getMsmeStatus());
-        assertEquals(37L, res.getDailyAutoQuotaRemaining());
+        assertEquals(39L, res.getDailyAutoQuotaRemaining());
         assertEquals("UDYAM-KA-02-0098765", res.getUdyamNumber());
         assertEquals("ACME PRECISION WORKS", res.getEnterpriseName());
         assertEquals("Micro", res.getEnterpriseType());
@@ -187,7 +188,7 @@ public class MsmeServiceTest {
 
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ZZZZZ9999Z"))
                 .thenReturn(Optional.empty());
-        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(any(), eq("AUTO"), eq("LIMIT_REACHED")))
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
                 .thenReturn(0L);
         when(rpacpcApiService.fetchMsmeByPan("ZZZZZ9999Z")).thenReturn(noRecordJson);
 
@@ -203,7 +204,7 @@ public class MsmeServiceTest {
     void testTransientApiFailureDoesNotPoisonDatabaseWithFakeNo() {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.empty());
-        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(any(), eq("AUTO"), eq("LIMIT_REACHED")))
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
                 .thenReturn(1L);
         when(rpacpcApiService.fetchMsmeByPan("ABCDE1234F"))
                 .thenThrow(new RuntimeException("RPACPC authentication failed (UNAUTHORISED)"));
@@ -217,18 +218,36 @@ public class MsmeServiceTest {
     }
 
     @Test
-    void testDailyAutoLimit50BlocksHit51WithoutExternalCall() {
+    void testMissingCredentialsLogsNotConfiguredWithoutBurningQuota() {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.empty());
-        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(any(), eq("AUTO"), eq("LIMIT_REACHED")))
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
                 .thenReturn(50L);
+        when(rpacpcApiService.hasCredentials()).thenReturn(false);
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("ABCDE1234F", false, false);
+
+        assertEquals("API_ERROR", res.getSource());
+        assertEquals("DATA_UNAVAILABLE", res.getMsmeStatus());
+        assertEquals(2L, res.getDailyAutoQuotaRemaining());
+        verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
+        verify(msmeDetailsRepository, never()).save(any());
+        verify(msmeApiLogRepository).save(argThat(l -> "NOT_CONFIGURED".equals(l.getStatus()) && l.getHttpStatus() == 503));
+    }
+
+    @Test
+    void testDailyAutoLimit52BlocksHit53WithoutExternalCall() {
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
+                .thenReturn(Optional.empty());
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(52L);
 
         MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("ABCDE1234F", false, false);
 
         assertEquals("BLOCKED_LIMIT", res.getSource());
         assertEquals("DATA_UNAVAILABLE", res.getMsmeStatus());
         assertEquals(0L, res.getDailyAutoQuotaRemaining());
-        verifyNoInteractions(rpacpcApiService);
+        verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
         verify(msmeDetailsRepository, never()).save(any());
         verify(msmeApiLogRepository).save(argThat(l -> "LIMIT_REACHED".equals(l.getStatus()) && l.getHttpStatus() == 429));
     }
@@ -263,14 +282,14 @@ public class MsmeServiceTest {
 
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("LMNOP1234Q"))
                 .thenReturn(Optional.empty());
-        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(any(), eq("AUTO"), eq("LIMIT_REACHED")))
-                .thenReturn(50L);
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(52L);
 
         mockMvc.perform(get("/api/v1/msme/pan/LMNOP1234Q"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.source").value("BLOCKED_LIMIT"));
 
-        verifyNoInteractions(rpacpcApiService);
+        verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
     }
 
     @Test

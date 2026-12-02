@@ -58,8 +58,12 @@ public class RpacpcApiService {
         }
     }
 
+    public boolean hasCredentials() {
+        return token != null && !token.isBlank() && secretKey != null && !secretKey.isBlank();
+    }
+
     private JsonNode postToRpacpc(String endpoint, Object payload, String apiLabel) {
-        if (token == null || token.isBlank() || secretKey == null || secretKey.isBlank()) {
+        if (!hasCredentials()) {
             throw new IllegalStateException("RPACPC credentials (token or secretKey) are missing.");
         }
 

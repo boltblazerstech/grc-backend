@@ -30,8 +30,10 @@ import java.util.regex.Pattern;
 @Slf4j
 public class MsmeService {
 
-    public static final int DAILY_AUTO_LIMIT = 50;
+    public static final int DAILY_AUTO_LIMIT = 52;
     private static final String LOG_STATUS_LIMIT_REACHED = "LIMIT_REACHED";
+    private static final String LOG_STATUS_NOT_CONFIGURED = "NOT_CONFIGURED";
+    private static final List<String> NON_QUOTA_STATUSES = List.of(LOG_STATUS_LIMIT_REACHED, LOG_STATUS_NOT_CONFIGURED);
 
     private static final Pattern PAN_PATTERN = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]{1}$");
     private static final Pattern GSTIN_PATTERN = Pattern.compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$");
@@ -102,9 +104,13 @@ public class MsmeService {
         return transactionTemplate.execute(status -> work.get());
     }
 
+    private long countAutoHitsToday(LocalDate today) {
+        return msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(today, "AUTO", NON_QUOTA_STATUSES);
+    }
+
     private MsmeDto.MsmeDetailsResponse lookupAndFetchInternal(String cleanGstin, String cleanPan, boolean isManual, boolean forceRefresh) {
         LocalDate today = LocalDate.now();
-        long todayAutoCalls = msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(today, "AUTO", LOG_STATUS_LIMIT_REACHED);
+        long todayAutoCalls = countAutoHitsToday(today);
         long remainingQuota = Math.max(0, DAILY_AUTO_LIMIT - todayAutoCalls);
 
         // 1. Database-First Layer: check local database first (zero external API cost)
@@ -124,7 +130,7 @@ public class MsmeService {
             }
         }
 
-        // 2. Cost Control Check: Automated calls capped at 50 per day
+        // 2. Cost Control Check: Automated calls capped per day
         String callType = isManual ? "MANUAL" : "AUTO";
         if (!isManual && todayAutoCalls >= DAILY_AUTO_LIMIT) {
             log.warn("MSME Daily Auto Limit Reached ({} / {}). Blocking automated fetch for PAN: {} (GSTIN: {})",
@@ -141,7 +147,25 @@ public class MsmeService {
                     .fromDatabase(false)
                     .source("BLOCKED_LIMIT")
                     .dailyAutoQuotaRemaining(0)
-                    .message("Daily automated quota of 50 API hits reached. Please use manual refresh or try tomorrow.")
+                    .message("Daily automated quota of " + DAILY_AUTO_LIMIT + " API hits reached. Please use manual refresh or try tomorrow.")
+                    .build();
+        }
+
+        // Pre-flight check: do not burn paid quota if credentials are not configured on this environment
+        if (!rpacpcApiService.hasCredentials()) {
+            String missingMsg = "RPACPC credentials (RPACPC_TOKEN / RPACPC_SECRET_KEY) are not configured on server.";
+            log.error("RPACPC MSME (bv008) skipped for PAN {}: {}", cleanPan, missingMsg);
+            recordLog(today, callType, cleanGstin, cleanPan, 503, LOG_STATUS_NOT_CONFIGURED, missingMsg);
+            pruneAuditLogsOlderThan60Days(today);
+
+            return MsmeDto.MsmeDetailsResponse.builder()
+                    .gstin(cleanGstin)
+                    .panNumber(cleanPan)
+                    .msmeStatus("DATA_UNAVAILABLE")
+                    .fromDatabase(false)
+                    .source("API_ERROR")
+                    .dailyAutoQuotaRemaining(remainingQuota)
+                    .message(missingMsg)
                     .build();
         }
 
@@ -179,10 +203,17 @@ public class MsmeService {
             entity.setEnterpriseType(parsed.enterpriseType());
             entity.setOrganizationType(parsed.organizationType());
             entity.setMajorActivity(parsed.majorActivity());
+            entity.setDateOfIncorporation(parsed.dateOfIncorporation());
+            entity.setDateOfCommencement(parsed.dateOfCommencement());
             entity.setDateOfUdyamRegistration(parsed.dateOfUdyamRegistration());
+            entity.setSocialCategory(parsed.socialCategory());
+            entity.setDic(parsed.dic());
+            entity.setMsmeDi(parsed.msmeDi());
             entity.setState(parsed.state());
             entity.setDistrict(parsed.district());
             entity.setPincode(parsed.pincode());
+            entity.setMobile(parsed.mobile());
+            entity.setEmail(parsed.email());
             entity.setRawResponseJson(writeRawJson(responseJson));
             entity.setIsManual(isManual);
             entity.setLastFetchedAt(LocalDateTime.now());
@@ -217,17 +248,24 @@ public class MsmeService {
     }
 
     /**
-     * Gets daily API usage statistics for the last 60 days and today's auto usage vs 50 limit.
+     * Gets daily API usage statistics for the last 60 days and today's auto usage vs daily limit.
      */
     @Transactional(readOnly = true)
     public MsmeDto.DailyUsageStatsResponse getDailyUsageStats() {
         LocalDate today = LocalDate.now();
-        long todayAuto = msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(today, "AUTO", LOG_STATUS_LIMIT_REACHED);
+        long todayAuto = countAutoHitsToday(today);
         long todayManual = msmeApiLogRepository.countByCallDateAndCallType(today, "MANUAL");
         long remaining = Math.max(0, DAILY_AUTO_LIMIT - todayAuto);
 
         LocalDate since60Days = today.minusDays(60);
         List<Map<String, Object>> last60Days = msmeApiLogRepository.getDailyUsageStatsSummary(since60Days);
+        List<MsmeApiLogEntity> recentLogs = msmeApiLogRepository.findTop10ByCallDateOrderByCallTimestampDesc(today);
+        List<String> recentFailures = recentLogs == null ? List.of() : recentLogs.stream()
+                .filter(l -> !"SUCCESS".equals(l.getStatus()) && !"NO_RECORD".equals(l.getStatus()))
+                .limit(5)
+                .map(l -> l.getCallTimestamp() + " [" + l.getCallType() + "/" + l.getStatus() + "/" + l.getHttpStatus() + "] "
+                        + (l.getErrorMessage() != null ? l.getErrorMessage() : ""))
+                .toList();
 
         return MsmeDto.DailyUsageStatsResponse.builder()
                 .todayDate(today)
@@ -236,6 +274,7 @@ public class MsmeService {
                 .todayRemainingAutoQuota(remaining)
                 .todayManualCalls(todayManual)
                 .todayTotalCalls(todayAuto + todayManual)
+                .todayRecentFailures(recentFailures)
                 .last60DaysUsage(last60Days)
                 .build();
     }
@@ -269,7 +308,7 @@ public class MsmeService {
 
         MsmeDetailsEntity saved = msmeDetailsRepository.save(entity);
 
-        long todayAuto = msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNot(LocalDate.now(), "AUTO", LOG_STATUS_LIMIT_REACHED);
+        long todayAuto = countAutoHitsToday(LocalDate.now());
         long remaining = Math.max(0, DAILY_AUTO_LIMIT - todayAuto);
 
         return mapToResponse(saved, "DATABASE_LOCAL", true, remaining, "Record successfully stored in local database.");
@@ -356,17 +395,17 @@ public class MsmeService {
                 .enterpriseType(firstNonBlank(entity.getEnterpriseType(), rawExtra.enterpriseType()))
                 .organizationType(firstNonBlank(entity.getOrganizationType(), rawExtra.organizationType()))
                 .majorActivity(firstNonBlank(entity.getMajorActivity(), rawExtra.majorActivity()))
-                .dateOfIncorporation(rawExtra.dateOfIncorporation())
-                .dateOfCommencement(rawExtra.dateOfCommencement())
+                .dateOfIncorporation(firstNonBlank(entity.getDateOfIncorporation(), rawExtra.dateOfIncorporation()))
+                .dateOfCommencement(firstNonBlank(entity.getDateOfCommencement(), rawExtra.dateOfCommencement()))
                 .dateOfUdyamRegistration(firstNonBlank(entity.getDateOfUdyamRegistration(), rawExtra.dateOfUdyamRegistration()))
-                .socialCategory(rawExtra.socialCategory())
-                .dic(rawExtra.dic())
-                .msmeDi(rawExtra.msmeDi())
+                .socialCategory(firstNonBlank(entity.getSocialCategory(), rawExtra.socialCategory()))
+                .dic(firstNonBlank(entity.getDic(), rawExtra.dic()))
+                .msmeDi(firstNonBlank(entity.getMsmeDi(), rawExtra.msmeDi()))
                 .state(firstNonBlank(entity.getState(), rawExtra.state()))
                 .district(firstNonBlank(entity.getDistrict(), rawExtra.district()))
                 .pincode(firstNonBlank(entity.getPincode(), rawExtra.pincode()))
-                .mobile(rawExtra.mobile())
-                .email(rawExtra.email())
+                .mobile(firstNonBlank(entity.getMobile(), rawExtra.mobile()))
+                .email(firstNonBlank(entity.getEmail(), rawExtra.email()))
                 .lastFetchedAt(entity.getLastFetchedAt())
                 .source(source)
                 .fromDatabase(fromDb)

@@ -8,6 +8,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.time.LocalDate;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -18,7 +19,11 @@ public interface MsmeApiLogRepository extends JpaRepository<MsmeApiLogEntity, Lo
 
     long countByCallDateAndCallTypeAndStatusNot(LocalDate callDate, String callType, String status);
 
+    long countByCallDateAndCallTypeAndStatusNotIn(LocalDate callDate, String callType, Collection<String> statuses);
+
     long countByCallDate(LocalDate callDate);
+
+    List<MsmeApiLogEntity> findTop10ByCallDateOrderByCallTimestampDesc(LocalDate callDate);
 
     List<MsmeApiLogEntity> findByCallDateBetweenOrderByCallTimestampDesc(LocalDate fromDate, LocalDate toDate);
 
