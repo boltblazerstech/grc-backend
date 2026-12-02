@@ -114,6 +114,7 @@ public class GrcCalculationServiceTest {
 
         assertEquals(gstin, res.getGstin());
         assertEquals(12, res.getGrcScore());
+        assertEquals(now, res.getCalculatedAt());
         assertEquals("Regular with no delays", res.getGstr7FilingStatus());
         assertEquals("https://grc.scrapli.in/vendor-report/27ABCDE1234F1Z5", res.getReportUrl());
         assertNotNull(res.getMsme());
@@ -124,7 +125,7 @@ public class GrcCalculationServiceTest {
     }
 
     @Test
-    void testCalculateScoreNewGstinIncludesMsmeAndFreshScore() {
+    void testCalculateScoreReturnsNaWhenGstr7StatusIsNa() {
         String gstin = "27ABCDE1234F1Z5";
         LocalDateTime now = LocalDateTime.now();
 
@@ -158,7 +159,10 @@ public class GrcCalculationServiceTest {
 
         ApiDto.GrcResponse res = grcCalculationService.calculateScore(gstin);
 
-        assertEquals(18, res.getGrcScore());
+        assertEquals("NA", res.getGrcScore());
+        assertEquals("NA", res.getCalculatedAt());
+        assertEquals("NA", res.getGstr7FilingStatus());
+        assertEquals("https://grc.scrapli.in/vendor-report/27ABCDE1234F1Z5", res.getReportUrl());
         assertNotNull(res.getMsme());
         assertEquals("RPACPC_BV008", res.getMsme().getSource());
         assertEquals("UDYAM-MH-01-0009999", res.getMsme().getUdyamNumber());
@@ -171,13 +175,16 @@ public class GrcCalculationServiceTest {
         when(grcScoreRepository.findById(gstin)).thenReturn(Optional.of(
                 GrcScoreEntity.builder().gstin(gstin).score(20).calculatedAt(LocalDateTime.now()).build()
         ));
-        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.empty());
+        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(
+                GstDetailsEntity.builder().gstin(gstin).gstr7Status("Missed").gstr7MissedCount(2).build()
+        ));
         when(msmeService.getMsmeDetails(gstin, false, false))
                 .thenThrow(new RuntimeException("Simulated transient MSME failure"));
 
         ApiDto.GrcResponse res = grcCalculationService.calculateScore(gstin);
 
         assertEquals(20, res.getGrcScore());
+        assertEquals("2 missed", res.getGstr7FilingStatus());
         assertNotNull(res.getMsme());
         assertEquals("DATA_UNAVAILABLE", res.getMsme().getMsmeStatus());
         assertEquals("MSME_LOOKUP_ERROR", res.getMsme().getSource());
@@ -185,7 +192,7 @@ public class GrcCalculationServiceTest {
     }
 
     @Test
-    void testControllerPostCalculateSerializesMsmePayload() throws Exception {
+    void testControllerPostCalculateSerializesMsmeAndNaRules() throws Exception {
         String gstin = "27ABCDE1234F1Z5";
 
         when(grcScoreRepository.findById(gstin)).thenReturn(Optional.of(
@@ -210,10 +217,24 @@ public class GrcCalculationServiceTest {
                         .content("{\"gstin\":\"27ABCDE1234F1Z5\"}"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.gstin").value(gstin))
-                .andExpect(jsonPath("$.grcScore").value(12))
+                .andExpect(jsonPath("$.grcScore").value("NA"))
+                .andExpect(jsonPath("$.calculatedAt").value("NA"))
+                .andExpect(jsonPath("$.gstr7FilingStatus").value("NA"))
+                .andExpect(jsonPath("$.reportUrl").value("https://grc.scrapli.in/vendor-report/27ABCDE1234F1Z5"))
                 .andExpect(jsonPath("$.msme.msmeStatus").value("VERIFIED"))
                 .andExpect(jsonPath("$.msme.udyamNumber").value("UDYAM-MH-01-0001234"))
                 .andExpect(jsonPath("$.msme.enterpriseType").value("Micro"))
                 .andExpect(jsonPath("$.msme.dailyAutoQuotaRemaining").value(49));
+
+        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(
+                GstDetailsEntity.builder().gstin(gstin).gstr7Status("Regular without delay").build()
+        ));
+
+        mockMvc.perform(post("/api/grc/calculate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"gstin\":\"27ABCDE1234F1Z5\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.grcScore").value(12))
+                .andExpect(jsonPath("$.gstr7FilingStatus").value("Regular with no delays"));
     }
 }

@@ -23,8 +23,8 @@ public class ApiDto {
     @AllArgsConstructor
     public static class GrcResponse {
         private String gstin;
-        private Integer grcScore;
-        private LocalDateTime calculatedAt;
+        private Object grcScore;
+        private Object calculatedAt;
         private String gstr7FilingStatus;
         private String reportUrl;
         private MsmeDto.MsmeDetailsResponse msme;

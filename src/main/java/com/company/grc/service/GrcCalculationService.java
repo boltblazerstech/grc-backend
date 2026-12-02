@@ -176,10 +176,11 @@ public class GrcCalculationService {
         String gstr7Status = details != null
                 ? buildGstr7FilingStatus(details.getGstr7Status(), details.getGstr7DelayCount(), details.getGstr7MissedCount())
                 : "NA";
+        boolean gstr7Unavailable = gstr7Status == null || "NA".equalsIgnoreCase(gstr7Status.trim());
         return ApiDto.GrcResponse.builder()
                 .gstin(gstin)
-                .grcScore(score)
-                .calculatedAt(calculatedAt)
+                .grcScore(gstr7Unavailable ? "NA" : score)
+                .calculatedAt(gstr7Unavailable ? "NA" : calculatedAt)
                 .gstr7FilingStatus(gstr7Status)
                 .reportUrl(buildReportUrl(gstin))
                 .msme(msme)
