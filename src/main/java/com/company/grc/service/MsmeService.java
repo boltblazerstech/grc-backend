@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 @Slf4j
 public class MsmeService {
 
-    public static final int DAILY_AUTO_LIMIT = 52;
+    public static final int DAILY_AUTO_LIMIT = 54;
     private static final String LOG_STATUS_LIMIT_REACHED = "LIMIT_REACHED";
     private static final String LOG_STATUS_NOT_CONFIGURED = "NOT_CONFIGURED";
     private static final List<String> NON_QUOTA_STATUSES = List.of(LOG_STATUS_LIMIT_REACHED, LOG_STATUS_NOT_CONFIGURED);

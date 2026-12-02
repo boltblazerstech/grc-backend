@@ -106,7 +106,7 @@ public class MsmeServiceTest {
         assertEquals("UDYAM-MH-01-0001234", res.getUdyamNumber());
         assertEquals("01/04/2018", res.getDateOfIncorporation());
         assertEquals("General", res.getSocialCategory());
-        assertEquals(49L, res.getDailyAutoQuotaRemaining());
+        assertEquals(51L, res.getDailyAutoQuotaRemaining());
         verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
     }
 
@@ -152,7 +152,7 @@ public class MsmeServiceTest {
         assertFalse(res.isFromDatabase());
         assertEquals("RPACPC_BV008", res.getSource());
         assertEquals("VERIFIED", res.getMsmeStatus());
-        assertEquals(39L, res.getDailyAutoQuotaRemaining());
+        assertEquals(41L, res.getDailyAutoQuotaRemaining());
         assertEquals("UDYAM-KA-02-0098765", res.getUdyamNumber());
         assertEquals("ACME PRECISION WORKS", res.getEnterpriseName());
         assertEquals("Micro", res.getEnterpriseType());
@@ -229,18 +229,18 @@ public class MsmeServiceTest {
 
         assertEquals("API_ERROR", res.getSource());
         assertEquals("DATA_UNAVAILABLE", res.getMsmeStatus());
-        assertEquals(2L, res.getDailyAutoQuotaRemaining());
+        assertEquals(4L, res.getDailyAutoQuotaRemaining());
         verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
         verify(msmeDetailsRepository, never()).save(any());
         verify(msmeApiLogRepository).save(argThat(l -> "NOT_CONFIGURED".equals(l.getStatus()) && l.getHttpStatus() == 503));
     }
 
     @Test
-    void testDailyAutoLimit52BlocksHit53WithoutExternalCall() {
+    void testDailyAutoLimit54BlocksHit55WithoutExternalCall() {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.empty());
         when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
-                .thenReturn(52L);
+                .thenReturn(54L);
 
         MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("ABCDE1234F", false, false);
 
@@ -283,7 +283,7 @@ public class MsmeServiceTest {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("LMNOP1234Q"))
                 .thenReturn(Optional.empty());
         when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
-                .thenReturn(52L);
+                .thenReturn(54L);
 
         mockMvc.perform(get("/api/v1/msme/pan/LMNOP1234Q"))
                 .andExpect(status().isTooManyRequests())

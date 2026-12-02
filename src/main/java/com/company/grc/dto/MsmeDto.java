@@ -61,7 +61,7 @@ public class MsmeDto {
     @Builder
     public static class DailyUsageStatsResponse {
         private LocalDate todayDate;
-        private long dailyAutoLimit; // 52
+        private long dailyAutoLimit; // 54
         private long todayAutoCalls;
         private long todayRemainingAutoQuota;
         private long todayManualCalls;
