@@ -19,14 +19,16 @@ public class MsmeController {
 
     /**
      * Database-First MSME lookup by 10-character PAN.
-     * Checks local database first (0 cost). If missing, runs RPACPC PAN-to-MSME (bv008) subject to 50 hits/day cap.
+     * Checks local database first (0 cost). If missing, runs RPACPC PAN-to-MSME (bv008) subject to 50 hits/day cap
+     * unless manual=true.
      */
     @GetMapping("/pan/{pan}")
     public ResponseEntity<MsmeDto.MsmeDetailsResponse> getMsmeDetailsByPan(
             @PathVariable String pan,
-            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+            @RequestParam(defaultValue = "false") boolean forceRefresh,
+            @RequestParam(defaultValue = "false") boolean manual) {
 
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, false, forceRefresh);
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, manual, forceRefresh);
         return toHttpResponse(response);
     }
 
@@ -36,22 +38,24 @@ public class MsmeController {
     @PostMapping("/pan")
     public ResponseEntity<MsmeDto.MsmeDetailsResponse> lookupMsmeByPanBody(
             @RequestBody(required = false) MsmeDto.PanLookupRequest request,
-            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+            @RequestParam(defaultValue = "false") boolean forceRefresh,
+            @RequestParam(defaultValue = "false") boolean manual) {
 
         String pan = request != null ? request.getPanNumber() : null;
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, false, forceRefresh);
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, manual, forceRefresh);
         return toHttpResponse(response);
     }
 
     /**
      * Manual "Refresh MSME" trigger for a PAN.
-     * Bypasses the 50 hits/day automated limit and forces a fresh external RPACPC API sync.
+     * Bypasses the 50 hits/day automated limit and uses DB-first when forceRefresh=false.
      */
     @PostMapping("/refresh/pan/{pan}")
     public ResponseEntity<MsmeDto.MsmeDetailsResponse> manualRefreshMsmeByPan(
-            @PathVariable String pan) {
+            @PathVariable String pan,
+            @RequestParam(defaultValue = "true") boolean forceRefresh) {
 
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, true, true);
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetailsByPan(pan, true, forceRefresh);
         return toHttpResponse(response);
     }
 
@@ -65,27 +69,39 @@ public class MsmeController {
     }
 
     /**
+     * Resets today's automated MSME quota count back to the daily limit while preserving audit history.
+     */
+    @PostMapping("/quota/reset")
+    public ResponseEntity<MsmeDto.DailyUsageStatsResponse> resetTodayAutoQuota() {
+        MsmeDto.DailyUsageStatsResponse stats = msmeService.resetTodayAutoQuota();
+        return ResponseEntity.ok(stats);
+    }
+
+    /**
      * Database-First MSME lookup for a vendor GSTIN.
-     * Checks local database first (0 cost). If missing, runs automated fetch subject to 50 hits/day cap.
+     * Checks local database first (0 cost). If missing, runs automated fetch subject to 50 hits/day cap
+     * unless manual=true.
      */
     @GetMapping("/{gstin}")
     public ResponseEntity<MsmeDto.MsmeDetailsResponse> getMsmeDetails(
             @PathVariable String gstin,
-            @RequestParam(defaultValue = "false") boolean forceRefresh) {
+            @RequestParam(defaultValue = "false") boolean forceRefresh,
+            @RequestParam(defaultValue = "false") boolean manual) {
 
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, false, forceRefresh);
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, manual, forceRefresh);
         return toHttpResponse(response);
     }
 
     /**
      * Manual "Refresh MSME" trigger for a vendor GSTIN.
-     * Bypasses the 50 hits/day automated limit and forces a fresh external API sync.
+     * Bypasses the 50 hits/day automated limit and uses DB-first when forceRefresh=false.
      */
     @PostMapping("/refresh/{gstin}")
     public ResponseEntity<MsmeDto.MsmeDetailsResponse> manualRefreshMsme(
-            @PathVariable String gstin) {
+            @PathVariable String gstin,
+            @RequestParam(defaultValue = "true") boolean forceRefresh) {
 
-        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, true, true);
+        MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, true, forceRefresh);
         return toHttpResponse(response);
     }
 

@@ -106,7 +106,7 @@ public class MsmeServiceTest {
         assertEquals("UDYAM-MH-01-0001234", res.getUdyamNumber());
         assertEquals("01/04/2018", res.getDateOfIncorporation());
         assertEquals("General", res.getSocialCategory());
-        assertEquals(51L, res.getDailyAutoQuotaRemaining());
+        assertEquals(47L, res.getDailyAutoQuotaRemaining());
         verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
     }
 
@@ -152,7 +152,7 @@ public class MsmeServiceTest {
         assertFalse(res.isFromDatabase());
         assertEquals("RPACPC_BV008", res.getSource());
         assertEquals("VERIFIED", res.getMsmeStatus());
-        assertEquals(41L, res.getDailyAutoQuotaRemaining());
+        assertEquals(37L, res.getDailyAutoQuotaRemaining());
         assertEquals("UDYAM-KA-02-0098765", res.getUdyamNumber());
         assertEquals("ACME PRECISION WORKS", res.getEnterpriseName());
         assertEquals("Micro", res.getEnterpriseType());
@@ -222,7 +222,7 @@ public class MsmeServiceTest {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.empty());
         when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
-                .thenReturn(50L);
+                .thenReturn(46L);
         when(rpacpcApiService.hasCredentials()).thenReturn(false);
 
         MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("ABCDE1234F", false, false);
@@ -236,11 +236,11 @@ public class MsmeServiceTest {
     }
 
     @Test
-    void testDailyAutoLimit54BlocksHit55WithoutExternalCall() {
+    void testDailyAutoLimit50BlocksHit51WithoutExternalCall() {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
                 .thenReturn(Optional.empty());
         when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
-                .thenReturn(54L);
+                .thenReturn(50L);
 
         MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("ABCDE1234F", false, false);
 
@@ -283,13 +283,67 @@ public class MsmeServiceTest {
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("LMNOP1234Q"))
                 .thenReturn(Optional.empty());
         when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
-                .thenReturn(54L);
+                .thenReturn(50L);
 
         mockMvc.perform(get("/api/v1/msme/pan/LMNOP1234Q"))
                 .andExpect(status().isTooManyRequests())
                 .andExpect(jsonPath("$.source").value("BLOCKED_LIMIT"));
 
         verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
+    }
+
+    @Test
+    void testManualRefreshBypassesDailyCapAndSupportsDbFirst() throws Exception {
+        String gstin = "09AAGFU3887M1Z4";
+        String pan = "AAGFU3887M";
+        MsmeDetailsEntity cached = MsmeDetailsEntity.builder()
+                .gstin(gstin)
+                .panNumber(pan)
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-UP-01-0009999")
+                .build();
+        when(msmeDetailsRepository.findByGstinIgnoreCase(gstin)).thenReturn(Optional.of(cached));
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(50L);
+
+        // forceRefresh=false returns DB record at zero cost even when auto cap is reached
+        mockMvc.perform(post("/api/v1/msme/refresh/" + gstin)
+                        .param("forceRefresh", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fromDatabase").value(true))
+                .andExpect(jsonPath("$.udyamNumber").value("UDYAM-UP-01-0009999"));
+        verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
+
+        // When missing from DB, manual refresh still bypasses 50/day auto cap
+        String uncachedGstin = "27ZZZZZ9999Z1Z5";
+        when(msmeDetailsRepository.findByGstinIgnoreCase(uncachedGstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ZZZZZ9999Z"))
+                .thenReturn(Optional.empty());
+        JsonNode okJson = objectMapper.readTree("{\"status\":\"SUCCESS\",\"data\":{\"udyam_registration_number\":\"UDYAM-MH-01-1234567\",\"enterprise_name\":\"MANUAL TEST\"}}");
+        when(rpacpcApiService.fetchMsmeByPan("ZZZZZ9999Z")).thenReturn(okJson);
+
+        mockMvc.perform(post("/api/v1/msme/refresh/" + uncachedGstin)
+                        .param("forceRefresh", "false"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.msmeStatus").value("VERIFIED"))
+                .andExpect(jsonPath("$.source").value("RPACPC_BV008"));
+        verify(msmeApiLogRepository).save(argThat(l -> "MANUAL".equals(l.getCallType()) && "SUCCESS".equals(l.getStatus())));
+    }
+
+    @Test
+    void testQuotaResetEndpointResetsAutoUsageTo50() throws Exception {
+        when(msmeApiLogRepository.resetAutoQuotaForDate(eq(LocalDate.now()), anyCollection())).thenReturn(50);
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(0L);
+        when(msmeApiLogRepository.countByCallDateAndCallType(any(), eq("MANUAL"))).thenReturn(0L);
+
+        mockMvc.perform(post("/api/v1/msme/quota/reset"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.dailyAutoLimit").value(50))
+                .andExpect(jsonPath("$.todayAutoCalls").value(0))
+                .andExpect(jsonPath("$.todayRemainingAutoQuota").value(50));
+
+        verify(msmeApiLogRepository).resetAutoQuotaForDate(eq(LocalDate.now()), anyCollection());
     }
 
     @Test

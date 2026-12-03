@@ -31,6 +31,12 @@ public interface MsmeApiLogRepository extends JpaRepository<MsmeApiLogEntity, Lo
     @Query("DELETE FROM MsmeApiLogEntity l WHERE l.callDate < :cutoffDate")
     void deleteByCallDateBefore(@Param("cutoffDate") LocalDate cutoffDate);
 
+    @Modifying
+    @Query("UPDATE MsmeApiLogEntity l SET l.callType = 'AUTO_RESET' " +
+            "WHERE l.callDate = :today AND l.callType = 'AUTO' AND l.status NOT IN :nonQuotaStatuses")
+    int resetAutoQuotaForDate(@Param("today") LocalDate today,
+                              @Param("nonQuotaStatuses") Collection<String> nonQuotaStatuses);
+
     @Query(value = "SELECT l.call_date as callDate, " +
             "COUNT(CASE WHEN l.call_type = 'AUTO' THEN 1 END) as autoCount, " +
             "COUNT(CASE WHEN l.call_type = 'MANUAL' THEN 1 END) as manualCount, " +

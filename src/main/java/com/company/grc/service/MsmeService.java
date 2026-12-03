@@ -30,7 +30,7 @@ import java.util.regex.Pattern;
 @Slf4j
 public class MsmeService {
 
-    public static final int DAILY_AUTO_LIMIT = 54;
+    public static final int DAILY_AUTO_LIMIT = 50;
     private static final String LOG_STATUS_LIMIT_REACHED = "LIMIT_REACHED";
     private static final String LOG_STATUS_NOT_CONFIGURED = "NOT_CONFIGURED";
     private static final List<String> NON_QUOTA_STATUSES = List.of(LOG_STATUS_LIMIT_REACHED, LOG_STATUS_NOT_CONFIGURED);
@@ -277,6 +277,17 @@ public class MsmeService {
                 .todayRecentFailures(recentFailures)
                 .last60DaysUsage(last60Days)
                 .build();
+    }
+
+    /**
+     * Resets today's automated MSME quota count back to DAILY_AUTO_LIMIT while retaining audit logs.
+     */
+    @Transactional
+    public MsmeDto.DailyUsageStatsResponse resetTodayAutoQuota() {
+        LocalDate today = LocalDate.now();
+        int updated = msmeApiLogRepository.resetAutoQuotaForDate(today, NON_QUOTA_STATUSES);
+        log.info("Reset MSME daily automated quota for {}: {} AUTO log entries reclassified to AUTO_RESET", today, updated);
+        return getDailyUsageStats();
     }
 
     /**
