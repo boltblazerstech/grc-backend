@@ -5,12 +5,14 @@ import com.company.grc.dto.ApiDto;
 import com.company.grc.dto.MsmeDto;
 import com.company.grc.entity.GrcScoreEntity;
 import com.company.grc.entity.GstDetailsEntity;
+import com.company.grc.entity.MsmeDetailsEntity;
 import com.company.grc.repository.GrcScoreRepository;
 import com.company.grc.repository.GstDetailsRepository;
 import com.company.grc.repository.PanHsnConfigRepository;
 import com.company.grc.repository.HsnCategoryRepository;
 import com.company.grc.repository.Gstr7FilingDetailRepository;
 import com.company.grc.repository.Gstr7ReviewRepository;
+import com.company.grc.repository.MsmeDetailsRepository;
 import com.company.grc.entity.PanHsnConfigEntity;
 import com.company.grc.entity.HsnCategoryEntity;
 import com.company.grc.rule.GrcRuleEngine;
@@ -44,6 +46,7 @@ public class GrcCalculationService {
     private final Gstr7FilingDetailRepository gstr7FilingDetailRepository;
     private final Gstr7ReviewRepository gstr7ReviewRepository;
     private final MsmeService msmeService;
+    private final MsmeDetailsRepository msmeDetailsRepository;
 
     @org.springframework.beans.factory.annotation.Value("${app.frontend.url:https://grc.scrapli.in}")
     private String frontendBaseUrl;
@@ -67,7 +70,8 @@ public class GrcCalculationService {
             HsnCategoryRepository hsnCategoryRepository,
             Gstr7FilingDetailRepository gstr7FilingDetailRepository,
             Gstr7ReviewRepository gstr7ReviewRepository,
-            MsmeService msmeService) {
+            MsmeService msmeService,
+            MsmeDetailsRepository msmeDetailsRepository) {
         this.gstFetchService = gstFetchService;
         this.ruleEngine = ruleEngine;
         this.grcScoreRepository = grcScoreRepository;
@@ -78,6 +82,7 @@ public class GrcCalculationService {
         this.gstr7FilingDetailRepository = gstr7FilingDetailRepository;
         this.gstr7ReviewRepository = gstr7ReviewRepository;
         this.msmeService = msmeService;
+        this.msmeDetailsRepository = msmeDetailsRepository;
     }
 
     /**
@@ -281,6 +286,16 @@ public class GrcCalculationService {
             });
         }
 
+        // Database-only MSME attachment (₹0 cost, never invokes external RPACPC API here)
+        String cleanGstin = gstin != null ? gstin.trim().toUpperCase() : null;
+        Optional<MsmeDetailsEntity> msmeOpt = cleanGstin != null
+                ? msmeDetailsRepository.findByGstinIgnoreCase(cleanGstin)
+                : Optional.empty();
+        if (msmeOpt.isEmpty() && pan != null && !pan.isBlank()) {
+            msmeOpt = msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(pan);
+        }
+        msmeOpt.ifPresent(m -> builder.msme(msmeService.toDatabaseSummary(m)));
+
         if (includePrivate) {
             builder.mobile(details.getMobile()).email(details.getEmail());
         }
@@ -370,6 +385,23 @@ public class GrcCalculationService {
                         )
                 ));
 
+        List<MsmeDetailsEntity> allMsme = msmeDetailsRepository.findAll();
+        Map<String, MsmeDetailsEntity> msmeByGstin = new java.util.HashMap<>();
+        Map<String, MsmeDetailsEntity> msmeByPan = new java.util.HashMap<>();
+        for (MsmeDetailsEntity m : allMsme) {
+            if (m.getGstin() != null && !m.getGstin().isBlank()) {
+                msmeByGstin.put(m.getGstin().trim().toUpperCase(), m);
+            }
+            if (m.getPanNumber() != null && !m.getPanNumber().isBlank()) {
+                String pKey = m.getPanNumber().trim().toUpperCase();
+                MsmeDetailsEntity existing = msmeByPan.get(pKey);
+                if (existing == null || (m.getLastFetchedAt() != null
+                        && (existing.getLastFetchedAt() == null || m.getLastFetchedAt().isAfter(existing.getLastFetchedAt())))) {
+                    msmeByPan.put(pKey, m);
+                }
+            }
+        }
+
         return allDetails.stream()
                 .map(details -> {
                     ApiDto.GstAppDetailsResponse.GstAppDetailsResponseBuilder builder =
@@ -420,6 +452,15 @@ public class GrcCalculationService {
                             }
                             builder.tdsApplicable(config.getIsApplicable());
                         }
+                    }
+
+                    String cleanGstinKey = details.getGstin() != null ? details.getGstin().trim().toUpperCase() : null;
+                    MsmeDetailsEntity msmeEntity = cleanGstinKey != null ? msmeByGstin.get(cleanGstinKey) : null;
+                    if (msmeEntity == null && pan != null) {
+                        msmeEntity = msmeByPan.get(pan);
+                    }
+                    if (msmeEntity != null) {
+                        builder.msme(msmeService.toDatabaseSummary(msmeEntity));
                     }
 
                     GrcScoreEntity score = scoreMap.get(details.getGstin());

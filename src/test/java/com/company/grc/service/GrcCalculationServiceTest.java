@@ -6,11 +6,13 @@ import com.company.grc.dto.ApiDto;
 import com.company.grc.dto.MsmeDto;
 import com.company.grc.entity.GrcScoreEntity;
 import com.company.grc.entity.GstDetailsEntity;
+import com.company.grc.entity.MsmeDetailsEntity;
 import com.company.grc.repository.GrcScoreRepository;
 import com.company.grc.repository.GstDetailsRepository;
 import com.company.grc.repository.Gstr7FilingDetailRepository;
 import com.company.grc.repository.Gstr7ReviewRepository;
 import com.company.grc.repository.HsnCategoryRepository;
+import com.company.grc.repository.MsmeDetailsRepository;
 import com.company.grc.repository.PanHsnConfigRepository;
 import com.company.grc.rule.GrcRuleEngine;
 import jakarta.persistence.EntityManager;
@@ -25,6 +27,7 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -43,6 +46,7 @@ public class GrcCalculationServiceTest {
     private GrcRuleEngine ruleEngine;
     private GrcScoreRepository grcScoreRepository;
     private GstDetailsRepository gstDetailsRepository;
+    private MsmeDetailsRepository msmeDetailsRepository;
     private MsmeService msmeService;
     private GrcCalculationService grcCalculationService;
     private MockMvc mockMvc;
@@ -58,6 +62,7 @@ public class GrcCalculationServiceTest {
         Gstr7FilingDetailRepository gstr7FilingDetailRepository = Mockito.mock(Gstr7FilingDetailRepository.class);
         Gstr7ReviewRepository gstr7ReviewRepository = Mockito.mock(Gstr7ReviewRepository.class);
         msmeService = Mockito.mock(MsmeService.class);
+        msmeDetailsRepository = Mockito.mock(MsmeDetailsRepository.class);
 
         GrcScoreConfig scoreConfig = new GrcScoreConfig();
 
@@ -71,7 +76,8 @@ public class GrcCalculationServiceTest {
                 hsnCategoryRepository,
                 gstr7FilingDetailRepository,
                 gstr7ReviewRepository,
-                msmeService
+                msmeService,
+                msmeDetailsRepository
         );
         ReflectionTestUtils.setField(grcCalculationService, "frontendBaseUrl", "https://grc.scrapli.in");
 
@@ -236,5 +242,46 @@ public class GrcCalculationServiceTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.grcScore").value(12))
                 .andExpect(jsonPath("$.gstr7FilingStatus").value("Regular with no delays"));
+    }
+
+    @Test
+    void testGetDetailsAndAllDetailsAttachDbMsmeWithoutExternalApiCall() {
+        String gstin = "27ABCDE1234F1Z5";
+        GstDetailsEntity details = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .panNumber("ABCDE1234F")
+                .tradeName("SYNTHETIC WORKS")
+                .build();
+        MsmeDetailsEntity msmeEntity = MsmeDetailsEntity.builder()
+                .panNumber("ABCDE1234F")
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-MH-01-0001234")
+                .build();
+        MsmeDto.MsmeDetailsResponse msmeSummary = MsmeDto.MsmeDetailsResponse.builder()
+                .panNumber("ABCDE1234F")
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-MH-01-0001234")
+                .fromDatabase(true)
+                .source("DATABASE")
+                .build();
+
+        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(details));
+        when(gstDetailsRepository.findAll()).thenReturn(List.of(details));
+        when(msmeDetailsRepository.findByGstinIgnoreCase(gstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ABCDE1234F"))
+                .thenReturn(Optional.of(msmeEntity));
+        when(msmeDetailsRepository.findAll()).thenReturn(List.of(msmeEntity));
+        when(msmeService.toDatabaseSummary(msmeEntity)).thenReturn(msmeSummary);
+
+        ApiDto.GstAppDetailsResponse single = grcCalculationService.getDetailsWithScore(gstin);
+        List<ApiDto.GstAppDetailsResponse> all = grcCalculationService.getAllDetailsWithScores();
+
+        assertNotNull(single.getMsme());
+        assertEquals("UDYAM-MH-01-0001234", single.getMsme().getUdyamNumber());
+        assertEquals(1, all.size());
+        assertNotNull(all.get(0).getMsme());
+        assertEquals("UDYAM-MH-01-0001234", all.get(0).getMsme().getUdyamNumber());
+        verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
+        verify(msmeService, never()).getMsmeDetailsByPan(anyString(), anyBoolean(), anyBoolean());
     }
 }

@@ -382,6 +382,16 @@ public class MsmeService {
         }
     }
 
+    /**
+     * Converts a stored {@link MsmeDetailsEntity} into a response DTO without making any external API calls.
+     */
+    public MsmeDto.MsmeDetailsResponse toDatabaseSummary(MsmeDetailsEntity entity) {
+        if (entity == null) {
+            return null;
+        }
+        return mapToResponse(entity, "DATABASE", true, -1L, "Retrieved from local database.");
+    }
+
     private MsmeDto.MsmeDetailsResponse mapToResponse(MsmeDetailsEntity entity, String source, boolean fromDb,
                                                       long quotaRemaining, String message) {
         ParsedMsmePayload rawExtra = parseRawPayloadQuietly(entity.getRawResponseJson());
