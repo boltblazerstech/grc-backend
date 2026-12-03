@@ -114,7 +114,7 @@ public class GrcCalculationServiceTest {
                 .source("DATABASE")
                 .dailyAutoQuotaRemaining(50L)
                 .build();
-        when(msmeService.getMsmeDetails(gstin, false, false)).thenReturn(msme);
+        when(msmeService.getMsmeFromDatabaseOnly(gstin)).thenReturn(msme);
 
         ApiDto.GrcResponse res = grcCalculationService.calculateScore(gstin);
 
@@ -127,7 +127,8 @@ public class GrcCalculationServiceTest {
         assertEquals("VERIFIED", res.getMsme().getMsmeStatus());
         assertEquals("UDYAM-MH-01-0001234", res.getMsme().getUdyamNumber());
         verify(gstFetchService, never()).getGstDetails(anyString());
-        verify(msmeService).getMsmeDetails(gstin, false, false);
+        verify(msmeService).getMsmeFromDatabaseOnly(gstin);
+        verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -184,7 +185,7 @@ public class GrcCalculationServiceTest {
         when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(
                 GstDetailsEntity.builder().gstin(gstin).gstr7Status("Missed").gstr7MissedCount(2).build()
         ));
-        when(msmeService.getMsmeDetails(gstin, false, false))
+        when(msmeService.getMsmeFromDatabaseOnly(gstin))
                 .thenThrow(new RuntimeException("Simulated transient MSME failure"));
 
         ApiDto.GrcResponse res = grcCalculationService.calculateScore(gstin);
@@ -205,7 +206,7 @@ public class GrcCalculationServiceTest {
                 GrcScoreEntity.builder().gstin(gstin).score(12).calculatedAt(LocalDateTime.now()).build()
         ));
         when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.empty());
-        when(msmeService.getMsmeDetails(gstin, false, false)).thenReturn(
+        when(msmeService.getMsmeFromDatabaseOnly(gstin)).thenReturn(
                 MsmeDto.MsmeDetailsResponse.builder()
                         .gstin(gstin)
                         .panNumber("ABCDE1234F")
@@ -283,5 +284,38 @@ public class GrcCalculationServiceTest {
         assertEquals("UDYAM-MH-01-0001234", all.get(0).getMsme().getUdyamNumber());
         verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
         verify(msmeService, never()).getMsmeDetailsByPan(anyString(), anyBoolean(), anyBoolean());
+    }
+
+    @Test
+    void testForceRecalculateUsesDatabaseOnlyMsmeNeverExternal() {
+        String gstin = "27ABCDE1234F1Z5";
+        LocalDateTime now = LocalDateTime.now();
+        GstDetailsEntity details = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .gstr7Status("Regular without delay")
+                .build();
+
+        when(gstFetchService.getGstDetails(gstin)).thenReturn(details);
+        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(details));
+        when(ruleEngine.calculateScore(details)).thenReturn(new BigDecimal("10"));
+        when(grcScoreRepository.findById(gstin))
+                .thenReturn(Optional.of(GrcScoreEntity.builder().gstin(gstin).score(10).calculatedAt(now).build()));
+        when(msmeService.getMsmeFromDatabaseOnly(gstin)).thenReturn(
+                MsmeDto.MsmeDetailsResponse.builder()
+                        .gstin(gstin)
+                        .panNumber("ABCDE1234F")
+                        .msmeStatus("DATA_UNAVAILABLE")
+                        .fromDatabase(false)
+                        .source("DATABASE")
+                        .build()
+        );
+
+        ApiDto.GrcResponse res = grcCalculationService.forceCalculateScore(gstin);
+
+        assertEquals(10, res.getGrcScore());
+        assertNotNull(res.getMsme());
+        assertEquals("DATABASE", res.getMsme().getSource());
+        verify(msmeService).getMsmeFromDatabaseOnly(gstin);
+        verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
     }
 }

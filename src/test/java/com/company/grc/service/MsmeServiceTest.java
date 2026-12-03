@@ -347,6 +347,24 @@ public class MsmeServiceTest {
     }
 
     @Test
+    void testGetMsmeFromDatabaseOnlyNeverCallsRpacpcEvenWhenMissing() {
+        String gstin = "27OLDER0000A1Z5";
+        when(msmeDetailsRepository.findByGstinIgnoreCase(gstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("OLDER0000A"))
+                .thenReturn(Optional.empty());
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(50L);
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeFromDatabaseOnly(gstin);
+
+        assertFalse(res.isFromDatabase());
+        assertEquals("DATABASE", res.getSource());
+        assertEquals("DATA_UNAVAILABLE", res.getMsmeStatus());
+        verify(rpacpcApiService, never()).fetchMsmeByPan(anyString());
+        verify(msmeApiLogRepository, never()).save(any());
+    }
+
+    @Test
     void testRpacpcRequestPayloadSerializationMatchesSpec() throws Exception {
         RpacpcMsmeDto.RequestPayload payload = RpacpcMsmeDto.RequestPayload.builder()
                 .request_id("req-synthetic-1")

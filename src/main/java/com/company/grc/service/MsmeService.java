@@ -108,6 +108,45 @@ public class MsmeService {
         return msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(today, "AUTO", NON_QUOTA_STATUSES);
     }
 
+    private Optional<MsmeDetailsEntity> findInDatabase(String cleanGstin, String cleanPan) {
+        Optional<MsmeDetailsEntity> existingOpt = Optional.empty();
+        if (cleanGstin != null) {
+            existingOpt = msmeDetailsRepository.findByGstinIgnoreCase(cleanGstin);
+        }
+        if (existingOpt.isEmpty()) {
+            existingOpt = msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(cleanPan);
+        }
+        return existingOpt;
+    }
+
+    /**
+     * Strictly Database-Only MSME lookup for existing / older vendors.
+     * Never calls external RPACPC API and never consumes daily quota.
+     */
+    @Transactional(readOnly = true)
+    public MsmeDto.MsmeDetailsResponse getMsmeFromDatabaseOnly(String gstin) {
+        String cleanGstin = normalizeAndValidateGstin(gstin);
+        String cleanPan = cleanGstin.substring(2, 12);
+        long remainingQuota = Math.max(0, DAILY_AUTO_LIMIT - countAutoHitsToday(LocalDate.now()));
+
+        Optional<MsmeDetailsEntity> existingOpt = findInDatabase(cleanGstin, cleanPan);
+        if (existingOpt.isPresent()) {
+            log.info("MSME record found in local database for PAN: {} (GSTIN: {}). Zero external API calls made.", cleanPan, cleanGstin);
+            return mapToResponse(existingOpt.get(), "DATABASE", true, remainingQuota,
+                    "Retrieved from local database with zero external API cost.");
+        }
+
+        return MsmeDto.MsmeDetailsResponse.builder()
+                .gstin(cleanGstin)
+                .panNumber(cleanPan)
+                .msmeStatus("DATA_UNAVAILABLE")
+                .fromDatabase(false)
+                .source("DATABASE")
+                .dailyAutoQuotaRemaining(remainingQuota)
+                .message("MSME details not found in local database. Use the 'Check MSME' button on the website to fetch manually.")
+                .build();
+    }
+
     private MsmeDto.MsmeDetailsResponse lookupAndFetchInternal(String cleanGstin, String cleanPan, boolean isManual, boolean forceRefresh) {
         LocalDate today = LocalDate.now();
         long todayAutoCalls = countAutoHitsToday(today);
@@ -115,14 +154,7 @@ public class MsmeService {
 
         // 1. Database-First Layer: check local database first (zero external API cost)
         if (!forceRefresh) {
-            Optional<MsmeDetailsEntity> existingOpt = Optional.empty();
-            if (cleanGstin != null) {
-                existingOpt = msmeDetailsRepository.findByGstinIgnoreCase(cleanGstin);
-            }
-            if (existingOpt.isEmpty()) {
-                existingOpt = msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(cleanPan);
-            }
-
+            Optional<MsmeDetailsEntity> existingOpt = findInDatabase(cleanGstin, cleanPan);
             if (existingOpt.isPresent()) {
                 log.info("MSME record found in local database for PAN: {} (GSTIN: {}). Zero external API calls made.", cleanPan, cleanGstin);
                 return mapToResponse(existingOpt.get(), "DATABASE", true, remainingQuota,

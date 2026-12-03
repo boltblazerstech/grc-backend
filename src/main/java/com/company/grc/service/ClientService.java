@@ -12,6 +12,8 @@ import com.company.grc.repository.ClientVendorMappingRepository;
 import com.company.grc.repository.GrcScoreRepository;
 import com.company.grc.repository.GstDetailsRepository;
 import com.company.grc.repository.PanHsnConfigRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.PageRequest;
@@ -30,6 +32,7 @@ import java.util.stream.Collectors;
 @Service
 public class ClientService {
 
+    private static final Logger log = LoggerFactory.getLogger(ClientService.class);
     private static final long MAX_LOGO_SIZE = 2 * 1024 * 1024; // 2MB
     private static final Set<String> ALLOWED_CONTENT_TYPES = Set.of(
             "image/png",
@@ -38,6 +41,7 @@ public class ClientService {
             "image/svg+xml"
     );
     private static final Pattern GSTIN_PATTERN = Pattern.compile("^[0-9A-Z]{15}$");
+    private static final Pattern STANDARD_GSTIN_PATTERN = Pattern.compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$");
 
     private final ClientRepository clientRepository;
     private final ClientLogoRepository clientLogoRepository;
@@ -45,6 +49,7 @@ public class ClientService {
     private final GstDetailsRepository gstDetailsRepository;
     private final GrcScoreRepository grcScoreRepository;
     private final PanHsnConfigRepository panHsnConfigRepository;
+    private final GrcCalculationService grcCalculationService;
     private final String frontendUrl;
 
     @Autowired
@@ -54,6 +59,7 @@ public class ClientService {
                          GstDetailsRepository gstDetailsRepository,
                          GrcScoreRepository grcScoreRepository,
                          PanHsnConfigRepository panHsnConfigRepository,
+                         GrcCalculationService grcCalculationService,
                          @Value("${app.frontend.url:https://grc.scrapli.in}") String frontendUrl) {
         this.clientRepository = clientRepository;
         this.clientLogoRepository = clientLogoRepository;
@@ -61,6 +67,7 @@ public class ClientService {
         this.gstDetailsRepository = gstDetailsRepository;
         this.grcScoreRepository = grcScoreRepository;
         this.panHsnConfigRepository = panHsnConfigRepository;
+        this.grcCalculationService = grcCalculationService;
         this.frontendUrl = frontendUrl.replaceAll("/+$", "");
     }
 
@@ -111,6 +118,7 @@ public class ClientService {
                 .build();
 
         ClientEntity saved = clientRepository.save(client);
+        syncNewGstinIfMissing(saved.getClientGstin());
         return mapToResponseDto(saved);
     }
 
@@ -623,10 +631,32 @@ public class ClientService {
                     .vendorGstin(gstin)
                     .build();
             mappingRepository.saveAndFlush(mapping);
+            syncNewGstinIfMissing(gstin);
             newlyMapped.add(gstin);
         }
 
         return newlyMapped;
+    }
+
+    /**
+     * Fetches GST company details and one-time MSME details ONLY when a newly created/mapped GSTIN
+     * does not already exist in gst_details. Existing/older records make zero external API calls.
+     */
+    private void syncNewGstinIfMissing(String rawGstin) {
+        if (grcCalculationService == null || rawGstin == null) {
+            return;
+        }
+        String clean = rawGstin.trim().toUpperCase(Locale.ROOT);
+        if (!STANDARD_GSTIN_PATTERN.matcher(clean).matches()) {
+            return;
+        }
+        if (!gstDetailsRepository.existsById(clean)) {
+            try {
+                grcCalculationService.calculateScore(clean);
+            } catch (Exception ex) {
+                log.warn("Initial GST+MSME creation fetch skipped for GSTIN {}: {}", clean, ex.getMessage());
+            }
+        }
     }
 
     @Transactional
@@ -797,6 +827,7 @@ public class ClientService {
                             .logoContentType(logoContentType)
                             .build();
                     client = clientRepository.saveAndFlush(client);
+                    syncNewGstinIfMissing(client.getClientGstin());
                     createdCount++;
                     isNew = true;
                 }
