@@ -11,8 +11,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.Month;
 import java.time.YearMonth;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
 import java.time.format.TextStyle;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -165,6 +169,10 @@ public class GstFetchService {
     }
 
     private void mapRpacpcJsonToEntity(GstDetailsEntity entity, com.fasterxml.jackson.databind.JsonNode root) {
+        mapRpacpcJsonToEntity(entity, root, LocalDate.now());
+    }
+
+    void mapRpacpcJsonToEntity(GstDetailsEntity entity, com.fasterxml.jackson.databind.JsonNode root, LocalDate today) {
         com.fasterxml.jackson.databind.JsonNode data = root;
         if (root.has("data") && root.get("data").isObject()) {
             data = root.get("data");
@@ -206,26 +214,25 @@ public class GstFetchService {
 
         String regDateStr = getFirstJsonText(basic, "registrationDate", "rgdt", "dateOfRegistration", "date_of_registration");
         if (regDateStr == null) regDateStr = getFirstJsonText(data, "registrationDate", "rgdt", "dateOfRegistration", "date_of_registration");
-        if (regDateStr != null && !regDateStr.isBlank()) {
-            try {
-                if (regDateStr.contains("/")) {
-                    String[] parts = regDateStr.split("/");
-                    if (parts.length == 3) {
-                        entity.setRegistrationDate(LocalDate.of(Integer.parseInt(parts[2]), Integer.parseInt(parts[1]), Integer.parseInt(parts[0])));
-                    }
-                } else {
-                    entity.setRegistrationDate(LocalDate.parse(regDateStr));
-                }
-            } catch (Exception ignored) {}
+        LocalDate parsedRegDate = parseFlexibleDate(regDateStr);
+        if (parsedRegDate != null) {
+            entity.setRegistrationDate(parsedRegDate);
         }
 
-        String address = getFirstJsonText(basic, "address", "principalAddress", "pradr", "ctj", "jurisdiction");
+        String address = data.path("branchDetails").path("permanentAdd").path("address").asText(null);
+        if (address == null || address.isBlank()) {
+            address = getFirstJsonText(basic, "address", "principalAddress", "pradr", "ctj", "jurisdiction");
+        }
         if (address == null) address = getFirstJsonText(data, "address", "principalAddress", "pradr", "ctj", "jurisdiction");
-        if (address != null) entity.setAddress(address);
+        if (address != null && !address.isBlank()) entity.setAddress(address.trim());
 
         String coreAct = getFirstJsonText(basic, "businessNature", "natureOfCoreBusinessActivityDescription", "coreActivity", "nature_of_business");
         if (coreAct == null) coreAct = getFirstJsonText(data, "businessNature", "natureOfCoreBusinessActivityDescription", "coreActivity", "nature_of_business");
         if (coreAct != null) entity.setCoreActivity(coreAct);
+
+        String promoters = getFirstJsonText(basic, "memberDetails", "promoters");
+        if (promoters == null) promoters = getFirstJsonText(data, "memberDetails", "promoters");
+        if (promoters != null) entity.setPromoters(promoters);
 
         String turnover = getFirstJsonText(basic, "aggreTurnOver", "aggreTurnOverFY", "annualTurnover", "turnover", "aggregateTurnover");
         if (turnover == null) turnover = getFirstJsonText(data, "aggreTurnOver", "aggreTurnOverFY", "annualTurnover", "turnover", "aggregateTurnover");
@@ -235,22 +242,39 @@ public class GstFetchService {
         if (aadhaar == null) aadhaar = getFirstJsonText(data, "aadharVerified", "aadhaarValidation", "aadhaar_validation");
         if (aadhaar != null) entity.setAadhaarValidation(aadhaar);
 
-        // Process return filing status
-        parseRpacpcFilings(entity, data);
+        // Process return filing status and enforce < 3 Cr delay exemption
+        parseRpacpcFilings(entity, data, today);
+        applyTurnoverDelayReset(entity);
     }
 
     private String getFirstJsonText(com.fasterxml.jackson.databind.JsonNode node, String... keys) {
         if (node == null) return null;
         for (String k : keys) {
             if (node.hasNonNull(k)) {
-                String val = node.get(k).asText();
-                if (val != null && !val.trim().isBlank()) return val.trim();
+                com.fasterxml.jackson.databind.JsonNode child = node.get(k);
+                if (child.isArray()) {
+                    List<String> parts = new ArrayList<>();
+                    for (com.fasterxml.jackson.databind.JsonNode item : child) {
+                        if (item != null && !item.isNull()) {
+                            String itemText = item.asText("").trim();
+                            if (!itemText.isBlank()) {
+                                parts.add(itemText);
+                            }
+                        }
+                    }
+                    if (!parts.isEmpty()) {
+                        return String.join(", ", parts);
+                    }
+                } else {
+                    String val = child.asText();
+                    if (val != null && !val.trim().isBlank()) return val.trim();
+                }
             }
         }
         return null;
     }
 
-    private void parseRpacpcFilings(GstDetailsEntity entity, com.fasterxml.jackson.databind.JsonNode data) {
+    private void parseRpacpcFilings(GstDetailsEntity entity, com.fasterxml.jackson.databind.JsonNode data, LocalDate today) {
         Map<String, DeepvueGstDto.FilingEntry> filingMap = new HashMap<>();
 
         if (data.has("filingDetails") && data.get("filingDetails").isObject()) {
@@ -269,7 +293,7 @@ public class GstFetchService {
         if (!filingMap.isEmpty()) {
             DeepvueGstDto.DataPayload payload = new DeepvueGstDto.DataPayload();
             payload.setFilingStatus(List.of(new java.util.ArrayList<>(filingMap.values())));
-            calculateDelayCounts(entity, payload);
+            calculateDelayCounts(entity, payload, today);
         }
     }
 
@@ -335,9 +359,9 @@ public class GstFetchService {
 
         if (data.getDateOfRegistration() != null && !data.getDateOfRegistration().isBlank()
                 && !data.getDateOfRegistration().startsWith("1800")) {
-            try {
-                entity.setRegistrationDate(LocalDate.parse(data.getDateOfRegistration()));
-            } catch (Exception ignored) {
+            LocalDate regDate = parseFlexibleDate(data.getDateOfRegistration());
+            if (regDate != null) {
+                entity.setRegistrationDate(regDate);
             }
         }
 
@@ -354,12 +378,16 @@ public class GstFetchService {
 
         // Count filing delays using date-based rule (see GSTR_DELAY_COUNT_RULE.md)
         calculateDelayCounts(entity, data);
+        applyTurnoverDelayReset(entity);
+    }
 
-        // Reset delays if turnover < 3 Cr
+    private void applyTurnoverDelayReset(GstDetailsEntity entity) {
         double turnoverCr = parseTurnoverCr(entity.getAggregateTurnover());
         if (turnoverCr < 3.0) {
             entity.setDelayCountGstr1(0);
             entity.setDelayCountGstr3b(0);
+            entity.setDelayedMonthsGstr1(null);
+            entity.setDelayedMonthsGstr3b(null);
         }
     }
 
@@ -392,14 +420,78 @@ public class GstFetchService {
      * GSTR-1 due: 11th of following month.
      * GSTR-3B due: 21st of following month (25 Oct for September tax period).
      */
+    private static final List<DateTimeFormatter> SUPPORTED_DATE_FORMATS = List.of(
+            DateTimeFormatter.ISO_LOCAL_DATE,
+            DateTimeFormatter.ofPattern("dd/MM/yyyy"),
+            DateTimeFormatter.ofPattern("d/M/yyyy"),
+            DateTimeFormatter.ofPattern("dd-MM-yyyy"),
+            DateTimeFormatter.ofPattern("d-M-yyyy"),
+            DateTimeFormatter.ofPattern("yyyy/MM/dd"),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("d MMM yyyy").toFormatter(Locale.ENGLISH),
+            new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("d-MMM-yyyy").toFormatter(Locale.ENGLISH)
+    );
+
+    private LocalDate parseFlexibleDate(String rawDate) {
+        if (rawDate == null || rawDate.isBlank()) {
+            return null;
+        }
+        String clean = rawDate.trim();
+        if (clean.length() >= 10 && clean.charAt(4) == '-' && clean.charAt(7) == '-' && clean.contains("T")) {
+            clean = clean.substring(0, 10);
+        }
+        for (DateTimeFormatter fmt : SUPPORTED_DATE_FORMATS) {
+            try {
+                return LocalDate.parse(clean, fmt);
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private String normalizeFinYear(String fy) {
+        if (fy == null) return "";
+        String[] parts = fy.trim().split("-");
+        if (parts.length == 2 && parts[0].length() == 4 && parts[1].length() == 2) {
+            return parts[0] + "-" + parts[0].substring(0, 2) + parts[1];
+        }
+        return fy.trim();
+    }
+
+    private Integer parseMonthValue(String taxPeriod) {
+        if (taxPeriod == null || taxPeriod.isBlank()) return null;
+        String clean = taxPeriod.trim().toUpperCase(Locale.ENGLISH);
+        try {
+            return Month.valueOf(clean).getValue();
+        } catch (IllegalArgumentException ignored) {
+            for (Month m : Month.values()) {
+                if (clean.startsWith(m.name().substring(0, 3))) {
+                    return m.getValue();
+                }
+            }
+            return null;
+        }
+    }
+
+    private String buildFilingKey(String returnType, String finYear, String taxPeriod) {
+        String cleanType = returnType != null
+                ? returnType.replace("-", "").replaceAll("\\s+", "").toUpperCase(Locale.ENGLISH)
+                : "";
+        String cleanFy = normalizeFinYear(finYear);
+        Integer monthVal = parseMonthValue(taxPeriod);
+        String monthKey = monthVal != null
+                ? Month.of(monthVal).getDisplayName(TextStyle.FULL, Locale.ENGLISH).toLowerCase(Locale.ENGLISH)
+                : (taxPeriod != null ? taxPeriod.trim().toLowerCase(Locale.ENGLISH) : "");
+        return cleanType + "|" + cleanFy + "|" + monthKey;
+    }
+
     private YearMonth parseFilingMonth(String fy, String taxPeriod) {
         if (fy == null || taxPeriod == null) return null;
         try {
-            String[] years = fy.split("-");
+            String[] years = normalizeFinYear(fy).split("-");
             int year1 = Integer.parseInt(years[0]);
             int year2 = Integer.parseInt(years[1]);
-            
-            int month = java.time.Month.valueOf(taxPeriod.toUpperCase(Locale.ENGLISH)).getValue();
+            Integer month = parseMonthValue(taxPeriod);
+            if (month == null) return null;
             int year = (month >= 4) ? year1 : year2;
             return YearMonth.of(year, month);
         } catch (Exception e) {
@@ -408,59 +500,50 @@ public class GstFetchService {
     }
 
     private void calculateDelayCounts(GstDetailsEntity entity, DeepvueGstDto.DataPayload data) {
-        // Build lookup: "RETURNTYPE|FY|TaxPeriodMonthName" -> FilingEntry (include FY)
+        calculateDelayCounts(entity, data, LocalDate.now());
+    }
+
+    void calculateDelayCounts(GstDetailsEntity entity, DeepvueGstDto.DataPayload data, LocalDate today) {
         Map<String, DeepvueGstDto.FilingEntry> filingMap = new HashMap<>();
         YearMonth earliestFilingMonth = null;
-        
+
         if (data.getFilingStatus() != null) {
             for (List<DeepvueGstDto.FilingEntry> group : data.getFilingStatus()) {
-                if (group == null)
-                    continue;
+                if (group == null) continue;
                 for (DeepvueGstDto.FilingEntry entry : group) {
-                    if (entry == null)
-                        continue;
+                    if (entry == null) continue;
                     if (entry.getReturnType() != null) {
-                        String key = entry.getReturnType().toUpperCase()
-                                + "|" + entry.getFinancialYear()
-                                + "|" + entry.getTaxPeriod();
+                        String key = buildFilingKey(entry.getReturnType(), entry.getFinancialYear(), entry.getTaxPeriod());
                         filingMap.put(key, entry);
                     }
-                    
+
                     YearMonth ym = parseFilingMonth(entry.getFinancialYear(), entry.getTaxPeriod());
-                    if (ym != null) {
-                        if (earliestFilingMonth == null || ym.isBefore(earliestFilingMonth)) {
-                            earliestFilingMonth = ym;
-                        }
+                    if (ym != null && (earliestFilingMonth == null || ym.isBefore(earliestFilingMonth))) {
+                        earliestFilingMonth = ym;
                     }
                 }
             }
         }
 
-        LocalDate today = LocalDate.now();
-
         // latest month logic: if current date is 12 or later -> last month, else last to last month
-        YearMonth latestMonth;
-        if (today.getDayOfMonth() >= 12) {
-            latestMonth = YearMonth.from(today).minusMonths(1);
-        } else {
-            latestMonth = YearMonth.from(today).minusMonths(2);
-        }
+        YearMonth latestMonth = (today.getDayOfMonth() >= 12)
+                ? YearMonth.from(today).minusMonths(1)
+                : YearMonth.from(today).minusMonths(2);
 
-        // 12 months back from latest month (inclusive of latestMonth)
         YearMonth twelveMonthsBack = latestMonth.minusMonths(11);
-        
-        YearMonth start = twelveMonthsBack;
-        if (earliestFilingMonth != null && earliestFilingMonth.isAfter(start)) {
-            start = earliestFilingMonth;
-        }
+        YearMonth start = (earliestFilingMonth != null && earliestFilingMonth.isAfter(twelveMonthsBack))
+                ? earliestFilingMonth
+                : twelveMonthsBack;
 
-        int delayGstr1 = 0, delayGstr3b = 0;
+        int delayGstr1 = 0;
+        int delayGstr3b = 0;
+        List<String> delayedMonths1 = new ArrayList<>();
+        List<String> delayedMonths3b = new ArrayList<>();
 
         for (YearMonth ym = start; !ym.isAfter(latestMonth); ym = ym.plusMonths(1)) {
             int month = ym.getMonthValue();
             int year = ym.getYear();
 
-            // Financial year: April starts new FY
             String fy = (month >= 4)
                     ? year + "-" + (year + 1)
                     : (year - 1) + "-" + year;
@@ -471,11 +554,11 @@ public class GstFetchService {
             // ── GSTR-1 ──────────────────────────────────────────────
             LocalDate gstr1Due = LocalDate.of(nextYm.getYear(), nextYm.getMonth(), 11);
             if (today.isAfter(gstr1Due)) {
-                String key = "GSTR1|" + fy + "|" + taxPeriod;
+                String key = buildFilingKey("GSTR1", fy, taxPeriod);
                 DeepvueGstDto.FilingEntry entry = filingMap.get(key);
-                // Missing record = Missed/Delayed
                 if (entry == null || isFiledLate(entry, gstr1Due)) {
                     delayGstr1++;
+                    delayedMonths1.add(ComplianceRetentionService.formatYearMonth(ym, today.getYear()));
                 }
             }
 
@@ -484,31 +567,26 @@ public class GstFetchService {
             int gstr3bDay = (month == 9) ? 25 : 21;
             LocalDate gstr3bDue = LocalDate.of(nextYm.getYear(), nextYm.getMonth(), gstr3bDay);
             if (today.isAfter(gstr3bDue)) {
-                String key = "GSTR3B|" + fy + "|" + taxPeriod;
+                String key = buildFilingKey("GSTR3B", fy, taxPeriod);
                 DeepvueGstDto.FilingEntry entry = filingMap.get(key);
-                // Missing record = Missed/Delayed
                 if (entry == null || isFiledLate(entry, gstr3bDue)) {
                     delayGstr3b++;
+                    delayedMonths3b.add(ComplianceRetentionService.formatYearMonth(ym, today.getYear()));
                 }
             }
         }
 
         entity.setDelayCountGstr1(delayGstr1);
         entity.setDelayCountGstr3b(delayGstr3b);
+        entity.setDelayedMonthsGstr1(delayedMonths1.isEmpty() ? null : String.join(", ", delayedMonths1));
+        entity.setDelayedMonthsGstr3b(delayedMonths3b.isEmpty() ? null : String.join(", ", delayedMonths3b));
     }
 
     /**
-     * Returns true if the entry's date_of_filing is missing or strictly after
-     * dueDate.
+     * Returns true if the entry's date_of_filing is missing, unparseable, or strictly after dueDate.
      */
     private boolean isFiledLate(DeepvueGstDto.FilingEntry entry, LocalDate dueDate) {
-        if (entry.getDateOfFiling() == null || entry.getDateOfFiling().isBlank()) {
-            return true;
-        }
-        try {
-            return LocalDate.parse(entry.getDateOfFiling()).isAfter(dueDate);
-        } catch (Exception e) {
-            return true; // unparseable date → treat as not filed
-        }
+        LocalDate filedDate = parseFlexibleDate(entry.getDateOfFiling());
+        return filedDate == null || filedDate.isAfter(dueDate);
     }
 }
