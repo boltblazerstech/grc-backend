@@ -151,4 +151,83 @@ public class GstFetchServiceTest {
         assertEquals(1, entity.getDelayCountGstr3b());
         assertEquals("Oct", entity.getDelayedMonthsGstr3b());
     }
+
+    @Test
+    void testRpacpcTcsTimelyReturnsZeroDelaysAndMapsGstStatus() throws Exception {
+        String tcsJson = """
+                {
+                  "status": "SUCCESS",
+                  "data": {
+                    "basicDetails": {
+                      "gstin": "29AAACR4849R2ZG",
+                      "Legal_Name": "Tata Consultancy Services Limited",
+                      "tradeNam": "Tata Consultancy Services Limited",
+                      "constitution": "Public Limited Company",
+                      "aggreTurnOver": "Slab: Rs. 500 Cr. and above",
+                      "aadharVerified": "No",
+                      "registrationDate": "01/07/2017",
+                      "registrationStatus": "Active",
+                      "businessNature": ["Export", "Import", "Supplier of Services", "Recipient of Goods or Services", "EOU / STP / EHTP", "Office / Sale Office"],
+                      "memberDetails": ["KUNCHITHAM KRITHIVASAN ", "Aarthi Subramanian "]
+                    },
+                    "branchDetails": {
+                      "permanentAdd": {
+                        "address": "Information Technology Park Ltd, Pioneer Building, Whitefield Road, Bengaluru, Karnataka, 560066"
+                      }
+                    },
+                    "filingDetails": {
+                      "currentYear": {
+                        "filingStatus": [[
+                          {"finYear": "2026-2027", "period": "October", "filingDate": "10/11/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "September", "filingDate": "10/10/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "August", "filingDate": "09/09/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "July", "filingDate": "10/08/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "June", "filingDate": "10/07/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "May", "filingDate": "10/06/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "April", "filingDate": "08/05/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "October", "filingDate": "19/11/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "September", "filingDate": "15/10/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "August", "filingDate": "18/09/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "July", "filingDate": "20/08/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "June", "filingDate": "17/07/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "May", "filingDate": "19/06/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "April", "filingDate": "19/05/2026", "returnType": "GSTR3B", "status": "Filed"}
+                        ]]
+                      },
+                      "previousYear": {
+                        "filingStatus": [[
+                          {"finYear": "2025-2026", "period": "March", "filingDate": "09/04/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "February", "filingDate": "10/03/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "January", "filingDate": "10/02/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "December", "filingDate": "09/01/2026", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "November", "filingDate": "09/12/2025", "returnType": "GSTR1", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "March", "filingDate": "20/04/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "February", "filingDate": "19/03/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "January", "filingDate": "19/02/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "December", "filingDate": "19/01/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2025-2026", "period": "November", "filingDate": "19/12/2025", "returnType": "GSTR3B", "status": "Filed"}
+                        ]]
+                      }
+                    }
+                  }
+                }
+                """;
+
+        JsonNode root = objectMapper.readTree(tcsJson);
+        GstDetailsEntity entity = GstDetailsEntity.builder()
+                .gstin("29AAACR4849R2ZG")
+                .build();
+
+        gstFetchService.mapRpacpcJsonToEntity(entity, root, LocalDate.of(2026, 12, 3));
+
+        assertEquals(0, entity.getDelayCountGstr1());
+        assertEquals(0, entity.getDelayCountGstr3b());
+        assertNull(entity.getDelayedMonthsGstr1());
+        assertNull(entity.getDelayedMonthsGstr3b());
+        assertEquals("Active", entity.getGstStatus());
+        assertEquals("Public Limited Company", entity.getGstType());
+        assertEquals("500 Cr. and above", entity.getAggregateTurnover());
+        assertTrue(entity.getCoreActivity().contains("Supplier of Services"));
+        assertTrue(entity.getPromoters().contains("KUNCHITHAM KRITHIVASAN"));
+    }
 }

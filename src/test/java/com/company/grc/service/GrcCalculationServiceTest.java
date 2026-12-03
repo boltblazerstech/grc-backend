@@ -252,6 +252,9 @@ public class GrcCalculationServiceTest {
                 .gstin(gstin)
                 .panNumber("ABCDE1234F")
                 .tradeName("SYNTHETIC WORKS")
+                .delayCountGstr1(1)
+                .delayedMonthsGstr1("Oct")
+                .lastApiSync(LocalDateTime.now())
                 .build();
         MsmeDetailsEntity msmeEntity = MsmeDetailsEntity.builder()
                 .panNumber("ABCDE1234F")
@@ -282,6 +285,8 @@ public class GrcCalculationServiceTest {
         assertEquals(1, all.size());
         assertNotNull(all.get(0).getMsme());
         assertEquals("UDYAM-MH-01-0001234", all.get(0).getMsme().getUdyamNumber());
+        assertEquals("Oct", all.get(0).getDelayedMonthsGstr1());
+        assertNotNull(all.get(0).getLastApiSync());
         verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
         verify(msmeService, never()).getMsmeDetailsByPan(anyString(), anyBoolean(), anyBoolean());
     }
