@@ -275,7 +275,29 @@ public class GstFetchService {
     }
 
     private void parseRpacpcFilings(GstDetailsEntity entity, com.fasterxml.jackson.databind.JsonNode data, LocalDate today) {
+        List<DeepvueGstDto.FilingEntry> entries = extractRpacpcFilingEntriesFromData(data);
+        if (!entries.isEmpty()) {
+            DeepvueGstDto.DataPayload payload = new DeepvueGstDto.DataPayload();
+            payload.setFilingStatus(List.of(entries));
+            calculateDelayCounts(entity, payload, today);
+        }
+    }
+
+    /** Extracts filing entries from either root RPACPC response or unwrapped data/result node. */
+    public List<DeepvueGstDto.FilingEntry> extractRpacpcFilingEntries(com.fasterxml.jackson.databind.JsonNode root) {
+        if (root == null) return List.of();
+        com.fasterxml.jackson.databind.JsonNode data = root;
+        if (root.has("data") && root.get("data").isObject()) {
+            data = root.get("data");
+        } else if (root.has("result") && root.get("result").isObject()) {
+            data = root.get("result");
+        }
+        return extractRpacpcFilingEntriesFromData(data);
+    }
+
+    private List<DeepvueGstDto.FilingEntry> extractRpacpcFilingEntriesFromData(com.fasterxml.jackson.databind.JsonNode data) {
         Map<String, DeepvueGstDto.FilingEntry> filingMap = new HashMap<>();
+        if (data == null) return List.of();
 
         if (data.has("filingDetails") && data.get("filingDetails").isObject()) {
             com.fasterxml.jackson.databind.JsonNode fd = data.get("filingDetails");
@@ -289,12 +311,7 @@ public class GstFetchService {
         if (data.has("filing_status")) {
             extractFilingEntries(data.get("filing_status"), filingMap);
         }
-
-        if (!filingMap.isEmpty()) {
-            DeepvueGstDto.DataPayload payload = new DeepvueGstDto.DataPayload();
-            payload.setFilingStatus(List.of(new java.util.ArrayList<>(filingMap.values())));
-            calculateDelayCounts(entity, payload, today);
-        }
+        return new java.util.ArrayList<>(filingMap.values());
     }
 
     private void extractFilingEntries(com.fasterxml.jackson.databind.JsonNode node, Map<String, DeepvueGstDto.FilingEntry> filingMap) {
@@ -431,7 +448,7 @@ public class GstFetchService {
             new DateTimeFormatterBuilder().parseCaseInsensitive().appendPattern("d-MMM-yyyy").toFormatter(Locale.ENGLISH)
     );
 
-    private LocalDate parseFlexibleDate(String rawDate) {
+    public LocalDate parseFlexibleDate(String rawDate) {
         if (rawDate == null || rawDate.isBlank()) {
             return null;
         }
@@ -484,7 +501,7 @@ public class GstFetchService {
         return cleanType + "|" + cleanFy + "|" + monthKey;
     }
 
-    private YearMonth parseFilingMonth(String fy, String taxPeriod) {
+    public YearMonth parseFilingMonth(String fy, String taxPeriod) {
         if (fy == null || taxPeriod == null) return null;
         try {
             String[] years = normalizeFinYear(fy).split("-");

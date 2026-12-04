@@ -110,6 +110,35 @@ public class Gstr7AdminController {
         }
     }
 
+    /**
+     * Manual trigger for GSTR-7 compliance refresh via RPACPC bv012 (PAN -> GSTs) + bv010 (GSTR-7 filings).
+     */
+    @PostMapping("/refresh/{gstin}")
+    public ResponseEntity<?> refreshGstr7FromApi(
+            @PathVariable String gstin,
+            @RequestParam(required = false) String updatedBy,
+            @RequestHeader(value = "Role", required = false) String role) {
+        if (isNotAdmin(role)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN)
+                    .body(java.util.Map.of("message", "Access denied. super_admin role required."));
+        }
+        try {
+            return ResponseEntity.ok(gstr7Service.refreshGstr7FromApi(gstin, updatedBy));
+        } catch (IllegalArgumentException e) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(java.util.Map.of("message", e.getMessage()));
+        } catch (IllegalStateException e) {
+            String msg = e.getMessage() != null ? e.getMessage() : "RPACPC service unavailable";
+            HttpStatus status = msg.toLowerCase().contains("cap reached")
+                    ? HttpStatus.TOO_MANY_REQUESTS
+                    : HttpStatus.BAD_GATEWAY;
+            return ResponseEntity.status(status).body(java.util.Map.of("message", msg));
+        } catch (RuntimeException e) {
+            return ResponseEntity.status(HttpStatus.BAD_GATEWAY)
+                    .body(java.util.Map.of("message", e.getMessage() != null ? e.getMessage() : "RPACPC GSTR-7 lookup failed"));
+        }
+    }
+
     @Data
     public static class HsnRequest {
         private String pan;

@@ -1,19 +1,27 @@
 package com.company.grc.service;
 
+import com.company.grc.dto.ApiDto;
+import com.company.grc.dto.DeepvueGstDto;
 import com.company.grc.dto.PanGstr7DataResponse;
 import com.company.grc.entity.GstDetailsEntity;
 import com.company.grc.entity.PanHsnConfigEntity;
 import com.company.grc.repository.GstDetailsRepository;
 import com.company.grc.repository.HsnCategoryRepository;
 import com.company.grc.repository.PanHsnConfigRepository;
+import com.fasterxml.jackson.databind.JsonNode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -24,6 +32,10 @@ public class Gstr7Service {
     private final PanHsnConfigRepository panHsnConfigRepository;
     private final GstDetailsRepository gstDetailsRepository;
     private final HsnCategoryRepository hsnCategoryRepository;
+    private final RpacpcApiService rpacpcApiService;
+    private final GstFetchService gstFetchService;
+    private final Gstr7FilingService gstr7FilingService;
+    private final GrcCalculationService grcCalculationService;
 
     @Transactional
     public PanHsnConfigEntity saveOrUpdateHsn(String pan, Long categoryId, String updatedBy) {
@@ -109,6 +121,148 @@ public class Gstr7Service {
         config.setIsApplicable(Boolean.TRUE.equals(isApplicable));
         config.setUpdatedBy(updatedBy);
         return panHsnConfigRepository.save(config);
+    }
+
+    /**
+     * Manually refreshes GSTR-7 compliance for a vendor GSTIN:
+     * 1. Extracts PAN and calls RPACPC bv012 (PAN -> GSTINs).
+     * 2. Finds any GSTIN whose 14th character (second-to-last) is 'D' (TDS deductor, preferring Active).
+     * 3. If none exists: clears GSTR-7 data, marks status NA / tdsApplicable=false, skips bv010.
+     * 4. If found: stores gstdNo, marks tdsApplicable=true, calls bv010 on the TDS GSTIN to extract
+     *    GSTR-7 return dates, saves filing history, and recalculates the vendor's GRC score.
+     */
+    public ApiDto.GstAppDetailsResponse refreshGstr7FromApi(String gstin, String updatedBy) {
+        if (gstin == null || gstin.trim().isBlank()) {
+            throw new IllegalArgumentException("GSTIN cannot be empty.");
+        }
+        String cleanGstin = gstin.trim().toUpperCase(Locale.ENGLISH);
+        GstDetailsEntity details = gstDetailsRepository.findById(cleanGstin)
+                .orElseThrow(() -> new IllegalArgumentException("GSTIN not found: " + cleanGstin));
+
+        String pan = resolvePan(details, cleanGstin);
+        if (pan == null) {
+            throw new IllegalArgumentException("Could not derive a valid 10-character PAN for GSTIN: " + cleanGstin);
+        }
+
+        if (details.getPanNumber() == null || details.getPanNumber().isBlank()) {
+            details.setPanNumber(pan);
+            gstDetailsRepository.save(details);
+        }
+
+        log.info("[GSTR7 Manual Refresh] Calling RPACPC bv012 for PAN {} (vendor GSTIN {})", pan, cleanGstin);
+        JsonNode panResponse = rpacpcApiService.fetchGstinsByPan(pan);
+        ensureRpacpcSuccess(panResponse, "bv012", pan);
+
+        Optional<String> discoveredTdsGstin = findTdsGstinFromBv012(panResponse);
+        String actor = (updatedBy != null && !updatedBy.isBlank()) ? updatedBy.trim() : null;
+
+        if (discoveredTdsGstin.isEmpty()) {
+            log.info("[GSTR7 Manual Refresh] No 'D' TDS GSTIN found for PAN {} -> marking NA", pan);
+            setTdsApplicability(pan, false, actor);
+            gstr7FilingService.clearFilingDetailsAndMarkNa(cleanGstin, null);
+            grcCalculationService.recalculateStoredScore(cleanGstin, actor);
+            return grcCalculationService.getDetailsWithScore(cleanGstin);
+        }
+
+        String tdsGstin = discoveredTdsGstin.get();
+        log.info("[GSTR7 Manual Refresh] Found TDS GSTIN {} for PAN {} -> calling bv010", tdsGstin, pan);
+        setTdsApplicability(pan, true, actor);
+
+        // Save discovered gstdNo before calling bv010 so GSTR 7 number is retained even if bv010 fails
+        details.setGstdNo(tdsGstin);
+        gstDetailsRepository.save(details);
+
+        JsonNode gstResponse = rpacpcApiService.fetchGstDetails(tdsGstin);
+        ensureRpacpcSuccess(gstResponse, "bv010", tdsGstin);
+
+        List<GeminiService.ParsedRecord> gstr7Records = extractGstr7RecordsFromBv010(gstResponse);
+        if (gstr7Records.isEmpty()) {
+            gstr7FilingService.clearFilingDetailsAndMarkNa(cleanGstin, tdsGstin);
+        } else {
+            gstr7FilingService.saveFilingDetails(cleanGstin, gstr7Records);
+        }
+
+        grcCalculationService.recalculateStoredScore(cleanGstin, actor);
+        return grcCalculationService.getDetailsWithScore(cleanGstin);
+    }
+
+    Optional<String> findTdsGstinFromBv012(JsonNode panResponse) {
+        if (panResponse == null) return Optional.empty();
+        JsonNode data = panResponse.has("data") ? panResponse.get("data") : panResponse;
+        JsonNode listNode = data.path("gstin_res_list");
+        if (!listNode.isArray()) {
+            return Optional.empty();
+        }
+
+        String firstTds = null;
+        for (JsonNode item : listNode) {
+            String candidate = item.path("gstin").asText("").trim().toUpperCase(Locale.ENGLISH);
+            if (candidate.length() == 15 && candidate.charAt(13) == 'D') {
+                String authStatus = item.path("auth_status").asText("").trim();
+                if ("Active".equalsIgnoreCase(authStatus)) {
+                    return Optional.of(candidate);
+                }
+                if (firstTds == null) {
+                    firstTds = candidate;
+                }
+            }
+        }
+        return Optional.ofNullable(firstTds);
+    }
+
+    List<GeminiService.ParsedRecord> extractGstr7RecordsFromBv010(JsonNode gstResponse) {
+        List<DeepvueGstDto.FilingEntry> entries = gstFetchService.extractRpacpcFilingEntries(gstResponse);
+        List<GeminiService.ParsedRecord> records = new ArrayList<>();
+        for (DeepvueGstDto.FilingEntry entry : entries) {
+            if (entry.getReturnType() == null) continue;
+            String normalizedType = entry.getReturnType()
+                    .replace("-", "")
+                    .replaceAll("\\s+", "")
+                    .toUpperCase(Locale.ENGLISH);
+            if (!"GSTR7".equals(normalizedType)) continue;
+
+            YearMonth ym = gstFetchService.parseFilingMonth(entry.getFinancialYear(), entry.getTaxPeriod());
+            if (ym == null) continue;
+
+            LocalDate filedDate = gstFetchService.parseFlexibleDate(entry.getDateOfFiling());
+            records.add(new GeminiService.ParsedRecord(
+                    ym.toString(),
+                    filedDate != null ? filedDate.toString() : null
+            ));
+        }
+        return records;
+    }
+
+    private String resolvePan(GstDetailsEntity details, String gstin) {
+        String pan = details.getPanNumber();
+        if (pan != null) {
+            pan = pan.trim().toUpperCase(Locale.ENGLISH);
+            if (pan.length() == 10) return pan;
+        }
+        if (gstin != null && gstin.length() >= 12) {
+            return gstin.substring(2, 12).toUpperCase(Locale.ENGLISH);
+        }
+        return null;
+    }
+
+    private void ensureRpacpcSuccess(JsonNode root, String apiLabel, String target) {
+        if (root == null) {
+            throw new RuntimeException("RPACPC " + apiLabel + " returned empty response for " + target);
+        }
+        String status = root.path("status").asText("").trim();
+        JsonNode errNode = root.path("error");
+        boolean hasExplicitError = !errNode.isMissingNode() && !errNode.isNull()
+                && (!errNode.isTextual() || !errNode.asText("").isBlank());
+        boolean failedStatus = "FAILED".equalsIgnoreCase(status) || "ERROR".equalsIgnoreCase(status)
+                || "FAILURE".equalsIgnoreCase(status);
+        if (failedStatus || (!root.path("data").isObject() && hasExplicitError)) {
+            String msg = root.path("message").asText("").trim();
+            if (msg.isBlank() && hasExplicitError) {
+                msg = errNode.isTextual() ? errNode.asText() : errNode.toString();
+            }
+            throw new RuntimeException("RPACPC " + apiLabel + " failed for " + target + ": "
+                    + (msg.isBlank() ? "Unknown error" : msg));
+        }
     }
 
     @Transactional(readOnly = true)

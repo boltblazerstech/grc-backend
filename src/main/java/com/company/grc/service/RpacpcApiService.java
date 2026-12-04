@@ -2,6 +2,7 @@ package com.company.grc.service;
 
 import com.company.grc.dto.RpacpcGstDto;
 import com.company.grc.dto.RpacpcMsmeDto;
+import com.company.grc.dto.RpacpcPanToGstDto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,8 +28,11 @@ public class RpacpcApiService {
     @Value("${rpacpc.gst-endpoint:/services/bv010}")
     private String gstEndpoint;
 
-    @Value("${rpacpc.msme-endpoint:/services/bv008}")
+        @Value("${rpacpc.msme-endpoint:/services/bv008}")
     private String msmeEndpoint;
+
+    @Value("${rpacpc.pan-to-gst-endpoint:/services/bv012}")
+    private String panToGstEndpoint;
 
     @Value("${rpacpc.token:}")
     private String token;
@@ -150,6 +154,26 @@ public class RpacpcApiService {
                 .build();
 
         return postToRpacpc(msmeEndpoint, payload, "MSME (bv008)");
+    }
+
+    /**
+     * Calls the RPACPC PAN to GSTIN List API (bv012).
+     * Strictly manually triggered — never invoked from automated background jobs or page loads.
+     */
+    public JsonNode fetchGstinsByPan(String panNumber) {
+        if (panNumber == null || panNumber.trim().isBlank()) {
+            throw new IllegalArgumentException("PAN number cannot be empty");
+        }
+        String cleanPan = panNumber.trim().toUpperCase();
+        if (!PAN_PATTERN.matcher(cleanPan).matches()) {
+            throw new IllegalArgumentException("Invalid PAN format: " + cleanPan);
+        }
+
+        RpacpcPanToGstDto.RequestPayload payload = RpacpcPanToGstDto.RequestPayload.builder()
+                .pan(cleanPan)
+                .build();
+
+        return postToRpacpc(panToGstEndpoint, payload, "PAN-to-GST (bv012)");
     }
 
     public int getRemainingDailyQuota() {

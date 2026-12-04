@@ -215,10 +215,17 @@ public class Gstr7FilingService {
             } catch (Exception ignored) {}
         }
 
+        YearMonth optionalPeriod = getOptionalPeriod();
+
         // Insert fresh records
         for (YearMonth p : relevant) {
             String periodStr = p.toString();
             GeminiService.ParsedRecord rec = uniqueRecords.get(periodStr);
+
+            // month-1 is optional before the 11th: save if filed, skip if absent so it isn't marked Missed prematurely
+            if (rec == null && p.equals(optionalPeriod)) {
+                continue;
+            }
             
             Gstr7FilingDetailEntity entity = Gstr7FilingDetailEntity.builder()
                     .gstin(gstin)
@@ -266,6 +273,23 @@ public class Gstr7FilingService {
         entityManager.clear();
 
         updateGstDetailsAggregate(gstin);
+    }
+
+    /** Clears saved GSTR-7 filing rows and marks aggregate status NA without backfilling fake Missed rows. */
+    @Transactional
+    public void clearFilingDetailsAndMarkNa(String gstin, String gstdNo) {
+        jdbcTemplate.update("DELETE FROM gstr7_filing_details WHERE gstin = ?", gstin);
+        entityManager.flush();
+        entityManager.clear();
+
+        gstDetailsRepository.findById(gstin).ifPresent(entity -> {
+            entity.setGstdNo(gstdNo);
+            entity.setGstr7Status("NA");
+            entity.setGstr7DelayCount(null);
+            entity.setGstr7MissedCount(null);
+            entity.setGstr7LastUpdated(java.time.LocalDateTime.now());
+            gstDetailsRepository.save(entity);
+        });
     }
 
     @Transactional(readOnly = true)
