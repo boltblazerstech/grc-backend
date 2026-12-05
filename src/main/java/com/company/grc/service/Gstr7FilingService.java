@@ -294,7 +294,7 @@ public class Gstr7FilingService {
 
     @Transactional(readOnly = true)
     public List<Gstr7FilingDetailEntity> getFilingDetails(String gstin) {
-        YearMonth maxLookback = YearMonth.from(LocalDate.now().minusMonths(1)).minusMonths(11);
+        YearMonth maxLookback = getLookbackStart(LocalDate.now());
         return filingDetailRepository.findByGstinOrderByReturnPeriodDesc(gstin).stream()
                 .filter(e -> {
                     try { return !YearMonth.parse(e.getReturnPeriod()).isBefore(maxLookback); }
@@ -305,7 +305,7 @@ public class Gstr7FilingService {
 
     @Transactional(readOnly = true)
     public List<Gstr7FilingDetailEntity> getAllFilingDetails() {
-        YearMonth maxLookback = YearMonth.from(LocalDate.now().minusMonths(1)).minusMonths(11);
+        YearMonth maxLookback = getLookbackStart(LocalDate.now());
         return filingDetailRepository.findAll().stream()
                 .filter(e -> {
                     try { return !YearMonth.parse(e.getReturnPeriod()).isBefore(maxLookback); }
@@ -567,20 +567,27 @@ public class Gstr7FilingService {
     }
 
     /**
-     * Always returns up to month-1 as the latest period (12 months window).
-     * Whether month-1 is "required" (i.e. counted as missing when absent) is
-     * determined separately by getOptionalPeriod().
+     * Earliest required period for a 12-month GSTR-7 window:
+     * on days 1-11 month-1 is still optional, so the 12 closed months run month-13..month-2.
+     */
+    private YearMonth getLookbackStart(LocalDate today) {
+        YearMonth evalEnd = today.getDayOfMonth() <= 11
+                ? YearMonth.from(today.minusMonths(2))
+                : YearMonth.from(today.minusMonths(1));
+        return evalEnd.minusMonths(11);
+    }
+
+    /**
+     * Always returns up to month-1 as the latest period (so an already-filed month-1 is stored),
+     * spanning back 12 closed due periods. Whether month-1 is required is handled by getOptionalPeriod().
      */
     private List<YearMonth> getRelevantPeriods(YearMonth earliestFilingMonth) {
         LocalDate today = LocalDate.now();
-        // Always go up to month-1; the optional-period check handles the before-11th case
         YearMonth latest = YearMonth.from(today.minusMonths(1));
+        YearMonth maxLookback = getLookbackStart(today);
 
-        // The maximum window we ever care about is 12 months (latest - 11 months)
-        YearMonth maxLookback = latest.minusMonths(11);
-        
         YearMonth start = maxLookback;
-        
+
         // If the earliest record is within the 12 month window (e.g. 6 months ago),
         // we only validate starting from that earliest record.
         if (earliestFilingMonth != null && earliestFilingMonth.isAfter(maxLookback)) {

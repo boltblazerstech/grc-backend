@@ -323,4 +323,42 @@ public class GrcCalculationServiceTest {
         verify(msmeService).getMsmeFromDatabaseOnly(gstin);
         verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
     }
+
+    @Test
+    void testBuildResponseAndUpdateReconcileStaleDelayedMonthsWhenCountZeroOrEdited() {
+        String gstin = "27DAKPK9239Q1ZO";
+        GstDetailsEntity details = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .gstStatus("Active")
+                .delayCountGstr1(0)
+                .delayedMonthsGstr1("Jan")
+                .delayCountGstr3b(0)
+                .delayedMonthsGstr3b("Dec")
+                .build();
+
+        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(details));
+        when(gstDetailsRepository.save(any(GstDetailsEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(ruleEngine.calculateScore(any())).thenReturn(new BigDecimal("14"));
+        when(grcScoreRepository.findById(gstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findByGstinIgnoreCase(gstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("DAKPK9239Q"))
+                .thenReturn(Optional.empty());
+
+        ApiDto.GstAppDetailsResponse resp = grcCalculationService.getDetailsWithScore(gstin);
+        assertEquals(0, resp.getDelayCountGstr1());
+        assertNull(resp.getDelayedMonthsGstr1());
+        assertEquals(0, resp.getDelayCountGstr3b());
+        assertNull(resp.getDelayedMonthsGstr3b());
+
+        // Changing delayCount manually from 3 -> 1 without delayedMonths clears stale months
+        details.setDelayCountGstr3b(3);
+        details.setDelayedMonthsGstr3b("Aug, Sep, Oct");
+        ApiDto.GstDetailsUpdateRequest updateReq = new ApiDto.GstDetailsUpdateRequest();
+        updateReq.setDelayCountGstr3b(1);
+        updateReq.setUpdatedBy("Admin");
+
+        ApiDto.GstAppDetailsResponse afterUpdate = grcCalculationService.updateGstDetails(gstin, updateReq);
+        assertEquals(1, afterUpdate.getDelayCountGstr3b());
+        assertNull(afterUpdate.getDelayedMonthsGstr3b());
+    }
 }

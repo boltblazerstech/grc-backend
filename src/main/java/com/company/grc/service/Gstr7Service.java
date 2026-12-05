@@ -137,7 +137,13 @@ public class Gstr7Service {
         }
         String cleanGstin = gstin.trim().toUpperCase(Locale.ENGLISH);
         GstDetailsEntity details = gstDetailsRepository.findById(cleanGstin)
-                .orElseThrow(() -> new IllegalArgumentException("GSTIN not found: " + cleanGstin));
+                .or(() -> gstDetailsRepository.findByGstinNormalized(cleanGstin))
+                .orElseGet(() -> gstDetailsRepository.save(GstDetailsEntity.builder()
+                        .gstin(cleanGstin)
+                        .createdAt(LocalDateTime.now())
+                        .delayCountGstr1(0)
+                        .delayCountGstr3b(0)
+                        .build()));
 
         String pan = resolvePan(details, cleanGstin);
         if (pan == null) {

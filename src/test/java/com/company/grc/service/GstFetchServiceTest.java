@@ -230,4 +230,51 @@ public class GstFetchServiceTest {
         assertTrue(entity.getCoreActivity().contains("Supplier of Services"));
         assertTrue(entity.getPromoters().contains("KUNCHITHAM KRITHIVASAN"));
     }
+
+    @Test
+    void testRpacpcCountsAprMayJunJulLateWhenFiledNextButOneMonthAndKeepsAugSepOctOnTime() throws Exception {
+        String json = """
+                {
+                  "status": "SUCCESS",
+                  "data": {
+                    "basicDetails": {
+                      "gstin": "09AAEPB6978Q1ZW",
+                      "tradeNam": "AMAN TRADING CO.",
+                      "aggreTurnOver": "Slab: Rs. 5 Cr. to 25 Cr.",
+                      "registrationStatus": "Active"
+                    },
+                    "filingDetails": {
+                      "currentYear": {
+                        "filingStatus": [[
+                          {"finYear": "2026-2027", "period": "October",   "filingDate": "20/11/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "September", "filingDate": "20/10/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "August",    "filingDate": "21/09/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "July",      "filingDate": "23/08/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "June",      "filingDate": "11/08/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "May",       "filingDate": "10/07/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "April",     "filingDate": "16/06/2026", "returnType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "October",   "filingDate": "10/11/2026", "returnType": "GSTR1",  "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "September", "filingDate": "10/10/2026", "returnType": "GSTR1",  "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "August",    "filingDate": "10/09/2026", "returnType": "GSTR1",  "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "July",      "filingDate": "10/08/2026", "returnType": "GSTR1",  "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "June",      "filingDate": "10/07/2026", "returnType": "GSTR1",  "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "May",       "filingDate": "15/06/2026", "returnType": "GSTR1",  "status": "Filed"},
+                          {"finYear": "2026-2027", "period": "April",     "filingDate": "10/05/2026", "returnType": "GSTR1",  "status": "Filed"}
+                        ]]
+                      }
+                    }
+                  }
+                }
+                """;
+
+        JsonNode root = objectMapper.readTree(json);
+        GstDetailsEntity entity = GstDetailsEntity.builder().gstin("09AAEPB6978Q1ZW").build();
+
+        gstFetchService.mapRpacpcJsonToEntity(entity, root, LocalDate.of(2026, 12, 5));
+
+        assertEquals(1, entity.getDelayCountGstr1());
+        assertEquals("May", entity.getDelayedMonthsGstr1());
+        assertEquals(4, entity.getDelayCountGstr3b());
+        assertEquals("Apr, May, Jun, Jul", entity.getDelayedMonthsGstr3b());
+    }
 }

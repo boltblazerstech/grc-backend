@@ -196,6 +196,24 @@ public class ComplianceRetentionService {
         return ymCurrent;
     }
 
+    public record ReconciledDelay(Integer count, String months) {}
+
+    /**
+     * Reconciles a delay count and its persisted delayed-months string within the rolling 18-month window:
+     * - Zero delay count always clears stale delayed month names.
+     * - Missing count with valid delayed months derives count from those months.
+     */
+    public static ReconciledDelay reconcileDelayAndMonths(Integer count, String rawMonths) {
+        String pruned = pruneTo18MonthWindow(rawMonths);
+        if (count != null && count == 0) {
+            return new ReconciledDelay(0, null);
+        }
+        if (count == null && pruned != null) {
+            return new ReconciledDelay(countMonthsIn18MonthWindow(pruned), pruned);
+        }
+        return new ReconciledDelay(count, pruned);
+    }
+
     /**
      * Formats a YearMonth into the standard convention:
      * - Previous years include the 4-digit year suffix (e.g. "Sep 2025")

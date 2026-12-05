@@ -237,11 +237,13 @@ public class GrcController {
      * GlobalExceptionHandler, which reports them as a structured error response.
      */
     @PostMapping("/gstin/{gstin}/refresh")
-    public ResponseEntity<ApiDto.GstAppDetailsResponse> refreshSingleGstin(@PathVariable String gstin) {
-        String trimmed = gstin != null ? gstin.trim() : null;
+    public ResponseEntity<ApiDto.GstAppDetailsResponse> refreshSingleGstin(
+            @PathVariable String gstin,
+            @RequestParam(required = false) String updatedBy) {
+        String trimmed = gstin != null ? gstin.trim().toUpperCase(java.util.Locale.ENGLISH) : null;
         gstFetchService.validateGstin(trimmed);
 
-        Map<String, String> result = grcCalculationService.refreshFromApi(List.of(trimmed), null);
+        Map<String, String> result = grcCalculationService.refreshFromApi(List.of(trimmed), updatedBy);
         String status = result.get(trimmed);
         if (!"refreshed".equals(status)) {
             throw new RuntimeException(status != null ? status : "Refresh failed for GSTIN " + trimmed);

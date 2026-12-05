@@ -6,11 +6,13 @@ import com.company.grc.entity.ClientLogoEntity;
 import com.company.grc.entity.ClientVendorMappingEntity;
 import com.company.grc.entity.GrcScoreEntity;
 import com.company.grc.entity.GstDetailsEntity;
+import com.company.grc.entity.MsmeDetailsEntity;
 import com.company.grc.repository.ClientLogoRepository;
 import com.company.grc.repository.ClientRepository;
 import com.company.grc.repository.ClientVendorMappingRepository;
 import com.company.grc.repository.GrcScoreRepository;
 import com.company.grc.repository.GstDetailsRepository;
+import com.company.grc.repository.MsmeDetailsRepository;
 import com.company.grc.repository.PanHsnConfigRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -49,6 +51,7 @@ public class ClientService {
     private final GstDetailsRepository gstDetailsRepository;
     private final GrcScoreRepository grcScoreRepository;
     private final PanHsnConfigRepository panHsnConfigRepository;
+    private final MsmeDetailsRepository msmeDetailsRepository;
     private final GrcCalculationService grcCalculationService;
     private final String frontendUrl;
 
@@ -59,6 +62,7 @@ public class ClientService {
                          GstDetailsRepository gstDetailsRepository,
                          GrcScoreRepository grcScoreRepository,
                          PanHsnConfigRepository panHsnConfigRepository,
+                         MsmeDetailsRepository msmeDetailsRepository,
                          GrcCalculationService grcCalculationService,
                          @Value("${app.frontend.url:https://grc.scrapli.in}") String frontendUrl) {
         this.clientRepository = clientRepository;
@@ -67,6 +71,7 @@ public class ClientService {
         this.gstDetailsRepository = gstDetailsRepository;
         this.grcScoreRepository = grcScoreRepository;
         this.panHsnConfigRepository = panHsnConfigRepository;
+        this.msmeDetailsRepository = msmeDetailsRepository;
         this.grcCalculationService = grcCalculationService;
         this.frontendUrl = frontendUrl.replaceAll("/+$", "");
     }
@@ -390,6 +395,7 @@ public class ClientService {
             }
         }
 
+        MsmeLookupCache msmeCache = loadMsmeLookupCache();
         List<ClientDto.MappedVendorDto> result = new ArrayList<>();
         for (ClientVendorMappingEntity mapping : clientMappings) {
             String vendorGstin = mapping.getVendorGstin();
@@ -407,7 +413,7 @@ public class ClientService {
                     Collections.emptyList()
             );
 
-            result.add(buildMappedVendorDto(gstOpt.orElse(null), vendorGstin, clientIdVal, clientNameVal, clientGstinVal, mapping.getMappedAt(), linkedClients));
+            result.add(buildMappedVendorDto(gstOpt.orElse(null), vendorGstin, clientIdVal, clientNameVal, clientGstinVal, mapping.getMappedAt(), linkedClients, msmeCache));
         }
 
         return result;
@@ -420,7 +426,8 @@ public class ClientService {
      */
     public List<ClientDto.MappedVendorDto> getAllMappedVendors() {
         List<ClientVendorMappingEntity> mappings = mappingRepository.findAllWithClient();
-        List<ClientDto.MappedVendorDto> result = new ArrayList<>(enrichMappingsGrouped(mappings));
+        MsmeLookupCache msmeCache = loadMsmeLookupCache();
+        List<ClientDto.MappedVendorDto> result = new ArrayList<>(enrichMappingsGrouped(mappings, msmeCache));
 
         // Track GSTINs that are already mapped
         Set<String> mappedGstins = mappings.stream()
@@ -433,7 +440,7 @@ public class ClientService {
         for (GstDetailsEntity gst : allGst) {
             String gstin = gst.getGstin() != null ? gst.getGstin().trim().toUpperCase() : null;
             if (gstin != null && !gstin.isBlank() && !mappedGstins.contains(gstin)) {
-                result.add(buildMappedVendorDto(gst, gstin, null, "Unassigned", null, null, Collections.emptyList()));
+                result.add(buildMappedVendorDto(gst, gstin, null, "Unassigned", null, null, Collections.emptyList(), msmeCache));
             }
         }
 
@@ -441,7 +448,7 @@ public class ClientService {
         return result;
     }
 
-    private List<ClientDto.MappedVendorDto> enrichMappingsGrouped(List<ClientVendorMappingEntity> mappings) {
+    private List<ClientDto.MappedVendorDto> enrichMappingsGrouped(List<ClientVendorMappingEntity> mappings, MsmeLookupCache msmeCache) {
         // Group mappings by vendor GSTIN (case-insensitive) to support common suppliers across clients
         Map<String, List<ClientVendorMappingEntity>> byGstin = new LinkedHashMap<>();
         for (ClientVendorMappingEntity m : mappings) {
@@ -482,9 +489,45 @@ public class ClientService {
                 gstOpt = gstDetailsRepository.findByGstinNormalized(vendorGstin);
             }
 
-            result.add(buildMappedVendorDto(gstOpt.orElse(null), vendorGstin, clientIdVal, clientNameVal, clientGstinVal, latestMappedAt, linkedClients));
+            result.add(buildMappedVendorDto(gstOpt.orElse(null), vendorGstin, clientIdVal, clientNameVal, clientGstinVal, latestMappedAt, linkedClients, msmeCache));
         }
         return result;
+    }
+
+    private MsmeLookupCache loadMsmeLookupCache() {
+        Map<String, MsmeDetailsEntity> byGstin = new HashMap<>();
+        Map<String, MsmeDetailsEntity> byPan = new HashMap<>();
+        for (MsmeDetailsEntity m : msmeDetailsRepository.findAll()) {
+            if (m.getGstin() != null && !m.getGstin().isBlank()) {
+                byGstin.put(m.getGstin().trim().toUpperCase(Locale.ENGLISH), m);
+            }
+            if (m.getPanNumber() != null && !m.getPanNumber().isBlank()) {
+                String panKey = m.getPanNumber().trim().toUpperCase(Locale.ENGLISH);
+                MsmeDetailsEntity existing = byPan.get(panKey);
+                if (existing == null || (m.getLastFetchedAt() != null
+                        && (existing.getLastFetchedAt() == null || m.getLastFetchedAt().isAfter(existing.getLastFetchedAt())))) {
+                    byPan.put(panKey, m);
+                }
+            }
+        }
+        return new MsmeLookupCache(byGstin, byPan);
+    }
+
+    private record MsmeLookupCache(Map<String, MsmeDetailsEntity> byGstin, Map<String, MsmeDetailsEntity> byPan) {
+        MsmeDetailsEntity resolve(String gstin, String panNumber) {
+            if (gstin != null && !gstin.isBlank()) {
+                MsmeDetailsEntity exact = byGstin.get(gstin.trim().toUpperCase(Locale.ENGLISH));
+                if (exact != null) return exact;
+            }
+            String effectivePan = panNumber;
+            if ((effectivePan == null || effectivePan.isBlank()) && gstin != null && gstin.trim().length() >= 12) {
+                effectivePan = gstin.trim().substring(2, 12);
+            }
+            if (effectivePan != null && !effectivePan.isBlank()) {
+                return byPan.get(effectivePan.trim().toUpperCase(Locale.ENGLISH));
+            }
+            return null;
+        }
     }
 
     private ClientDto.MappedVendorDto buildMappedVendorDto(
@@ -494,7 +537,8 @@ public class ClientService {
             String clientName,
             String clientGstin,
             LocalDateTime mappedAt,
-            List<ClientDto.ClientInfoDto> linkedClients) {
+            List<ClientDto.ClientInfoDto> linkedClients,
+            MsmeLookupCache msmeCache) {
 
         Optional<GstDetailsEntity> gstOpt = Optional.ofNullable(gst);
         if (gstOpt.isEmpty() && vendorGstin != null) {
@@ -531,18 +575,16 @@ public class ClientService {
         }
 
         String gstStatus = gstOpt.map(GstDetailsEntity::getGstStatus).orElse("Unknown");
-        Integer delayCountGstr1 = gstOpt.map(GstDetailsEntity::getDelayCountGstr1).orElse(null);
-        Integer delayCountGstr3b = gstOpt.map(GstDetailsEntity::getDelayCountGstr3b).orElse(null);
-        String delayedMonthsGstr1 = ComplianceRetentionService.pruneTo18MonthWindow(gstOpt.map(GstDetailsEntity::getDelayedMonthsGstr1).orElse(null));
-        String delayedMonthsGstr3b = ComplianceRetentionService.pruneTo18MonthWindow(gstOpt.map(GstDetailsEntity::getDelayedMonthsGstr3b).orElse(null));
-
-        // If delayed months exist within the rolling 18-month window, ensure delay count reflects them
-        if (delayedMonthsGstr1 != null && (delayCountGstr1 == null || delayCountGstr1 == 0)) {
-            delayCountGstr1 = ComplianceRetentionService.countMonthsIn18MonthWindow(delayedMonthsGstr1);
-        }
-        if (delayedMonthsGstr3b != null && (delayCountGstr3b == null || delayCountGstr3b == 0)) {
-            delayCountGstr3b = ComplianceRetentionService.countMonthsIn18MonthWindow(delayedMonthsGstr3b);
-        }
+        ComplianceRetentionService.ReconciledDelay rec1 = ComplianceRetentionService.reconcileDelayAndMonths(
+                gstOpt.map(GstDetailsEntity::getDelayCountGstr1).orElse(null),
+                gstOpt.map(GstDetailsEntity::getDelayedMonthsGstr1).orElse(null));
+        ComplianceRetentionService.ReconciledDelay rec3b = ComplianceRetentionService.reconcileDelayAndMonths(
+                gstOpt.map(GstDetailsEntity::getDelayCountGstr3b).orElse(null),
+                gstOpt.map(GstDetailsEntity::getDelayedMonthsGstr3b).orElse(null));
+        Integer delayCountGstr1 = rec1.count();
+        Integer delayCountGstr3b = rec3b.count();
+        String delayedMonthsGstr1 = rec1.months();
+        String delayedMonthsGstr3b = rec3b.months();
 
         // If GST status is Unknown or unverified, return filing counts must be null (missing / N/A)
         if (gstStatus == null || "Unknown".equalsIgnoreCase(gstStatus.trim()) || "Error".equalsIgnoreCase(gstStatus.trim())) {
@@ -567,6 +609,18 @@ public class ClientService {
             tdsApplicable = panHsnConfigRepository.findById(panNumber)
                     .map(com.company.grc.entity.PanHsnConfigEntity::getIsApplicable)
                     .orElse(null);
+        }
+
+        MsmeDetailsEntity msmeEntity = msmeCache != null ? msmeCache.resolve(actualGstin, panNumber) : null;
+        String msmeStatus = msmeEntity != null ? msmeEntity.getMsmeStatus() : null;
+        Boolean msmeRegistered = null;
+        if (msmeStatus != null) {
+            String normalizedMsme = msmeStatus.trim().toUpperCase(Locale.ENGLISH);
+            if ("VERIFIED".equals(normalizedMsme) || "YES".equals(normalizedMsme)) {
+                msmeRegistered = Boolean.TRUE;
+            } else if ("NO".equals(normalizedMsme)) {
+                msmeRegistered = Boolean.FALSE;
+            }
         }
 
         String reportUrl = frontendUrl + "/vendor-report/" + actualGstin;
@@ -595,6 +649,8 @@ public class ClientService {
                 .coreActivity(coreActivity)
                 .aggregateTurnover(aggregateTurnover)
                 .panNumber(panNumber)
+                .msmeStatus(msmeStatus)
+                .msmeRegistered(msmeRegistered)
                 .clientId(clientId)
                 .clientName(clientName)
                 .clientGstin(clientGstin)
@@ -651,10 +707,14 @@ public class ClientService {
             return;
         }
         if (!gstDetailsRepository.existsById(clean)) {
-            try {
-                grcCalculationService.calculateScore(clean);
-            } catch (Exception ex) {
-                log.warn("Initial GST+MSME creation fetch skipped for GSTIN {}: {}", clean, ex.getMessage());
+            // If this GSTIN exists in gst_details with is_trashed=true, un-trash it instead of inserting a duplicate key
+            gstDetailsRepository.restoreGstinNative(clean);
+            if (!gstDetailsRepository.existsById(clean)) {
+                try {
+                    grcCalculationService.calculateScore(clean);
+                } catch (Exception ex) {
+                    log.warn("Initial GST+MSME creation fetch skipped for GSTIN {}: {}", clean, ex.getMessage());
+                }
             }
         }
     }

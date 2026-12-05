@@ -30,6 +30,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -241,6 +242,10 @@ public class GrcCalculationService {
                                                         boolean includeBreakdown,
                                                         boolean includePrivate) {
         String gstin = details.getGstin();
+        ComplianceRetentionService.ReconciledDelay rec1 = ComplianceRetentionService.reconcileDelayAndMonths(
+                details.getDelayCountGstr1(), details.getDelayedMonthsGstr1());
+        ComplianceRetentionService.ReconciledDelay rec3b = ComplianceRetentionService.reconcileDelayAndMonths(
+                details.getDelayCountGstr3b(), details.getDelayedMonthsGstr3b());
         ApiDto.GstAppDetailsResponse.GstAppDetailsResponseBuilder builder = ApiDto.GstAppDetailsResponse.builder()
                 .gstin(gstin)
                 .gstType(details.getGstType())
@@ -251,10 +256,10 @@ public class GrcCalculationService {
                 .address(details.getAddress())
                 .lastApiSync(details.getLastApiSync())
                 .aggregateTurnover(details.getAggregateTurnover())
-                .delayCountGstr1(details.getDelayCountGstr1())
-                .delayCountGstr3b(details.getDelayCountGstr3b())
-                .delayedMonthsGstr1(ComplianceRetentionService.pruneTo18MonthWindow(details.getDelayedMonthsGstr1()))
-                .delayedMonthsGstr3b(ComplianceRetentionService.pruneTo18MonthWindow(details.getDelayedMonthsGstr3b()))
+                .delayCountGstr1(rec1.count())
+                .delayCountGstr3b(rec3b.count())
+                .delayedMonthsGstr1(rec1.months())
+                .delayedMonthsGstr3b(rec3b.months())
                 .source(details.getSource())
                 .apiError(details.getApiError())
                 .dataSource(details.getDataSource())
@@ -410,16 +415,20 @@ public class GrcCalculationService {
 
         return allDetails.stream()
                 .map(details -> {
+                    ComplianceRetentionService.ReconciledDelay rec1 = ComplianceRetentionService.reconcileDelayAndMonths(
+                            details.getDelayCountGstr1(), details.getDelayedMonthsGstr1());
+                    ComplianceRetentionService.ReconciledDelay rec3b = ComplianceRetentionService.reconcileDelayAndMonths(
+                            details.getDelayCountGstr3b(), details.getDelayedMonthsGstr3b());
                     ApiDto.GstAppDetailsResponse.GstAppDetailsResponseBuilder builder =
                             ApiDto.GstAppDetailsResponse.builder()
                                     .gstin(details.getGstin())
                                     .tradeName(details.getTradeName())
                                     .legalName(details.getLegalName())
                                     .gstStatus(details.getGstStatus())
-                                    .delayCountGstr1(details.getDelayCountGstr1())
-                                    .delayCountGstr3b(details.getDelayCountGstr3b())
-                                    .delayedMonthsGstr1(ComplianceRetentionService.pruneTo18MonthWindow(details.getDelayedMonthsGstr1()))
-                                    .delayedMonthsGstr3b(ComplianceRetentionService.pruneTo18MonthWindow(details.getDelayedMonthsGstr3b()))
+                                    .delayCountGstr1(rec1.count())
+                                    .delayCountGstr3b(rec3b.count())
+                                    .delayedMonthsGstr1(rec1.months())
+                                    .delayedMonthsGstr3b(rec3b.months())
                                     .lastApiSync(details.getLastApiSync())
                                     .registrationDate(details.getRegistrationDate())
                                     .aggregateTurnover(details.getAggregateTurnover())
@@ -497,28 +506,24 @@ public class GrcCalculationService {
         if (request.getGstStatus() != null) details.setGstStatus(request.getGstStatus());
         if (request.getAddress() != null) details.setAddress(request.getAddress());
         if (request.getAggregateTurnover() != null) details.setAggregateTurnover(request.getAggregateTurnover());
+        Integer prevGstr1 = details.getDelayCountGstr1();
+        Integer prevGstr3b = details.getDelayCountGstr3b();
+
         if (request.getDelayCountGstr1() != null) details.setDelayCountGstr1(request.getDelayCountGstr1());
         if (request.getDelayCountGstr3b() != null) details.setDelayCountGstr3b(request.getDelayCountGstr3b());
 
-        if (request.getDelayedMonthsGstr1() != null) {
-            String pruned1 = ComplianceRetentionService.pruneTo18MonthWindow(request.getDelayedMonthsGstr1());
-            details.setDelayedMonthsGstr1(pruned1);
-            if (pruned1 != null) {
-                details.setDelayCountGstr1(ComplianceRetentionService.countMonthsIn18MonthWindow(pruned1));
-            }
-        } else if (request.getDelayCountGstr1() != null && request.getDelayCountGstr1() == 0) {
-            details.setDelayedMonthsGstr1(null);
-        }
-
-        if (request.getDelayedMonthsGstr3b() != null) {
-            String pruned3b = ComplianceRetentionService.pruneTo18MonthWindow(request.getDelayedMonthsGstr3b());
-            details.setDelayedMonthsGstr3b(pruned3b);
-            if (pruned3b != null) {
-                details.setDelayCountGstr3b(ComplianceRetentionService.countMonthsIn18MonthWindow(pruned3b));
-            }
-        } else if (request.getDelayCountGstr3b() != null && request.getDelayCountGstr3b() == 0) {
-            details.setDelayedMonthsGstr3b(null);
-        }
+        applyUpdatedMonthsAndCount(
+                request.getDelayCountGstr1(),
+                prevGstr1,
+                request.getDelayedMonthsGstr1(),
+                details::setDelayCountGstr1,
+                details::setDelayedMonthsGstr1);
+        applyUpdatedMonthsAndCount(
+                request.getDelayCountGstr3b(),
+                prevGstr3b,
+                request.getDelayedMonthsGstr3b(),
+                details::setDelayCountGstr3b,
+                details::setDelayedMonthsGstr3b);
         if (request.getMobile() != null) details.setMobile(request.getMobile());
         if (request.getEmail() != null) details.setEmail(request.getEmail());
         if (request.getPanNumber() != null) details.setPanNumber(request.getPanNumber());
@@ -534,6 +539,32 @@ public class GrcCalculationService {
 
         recalculateStoredScore(gstin, request.getUpdatedBy());
         return getDetailsWithScore(gstin);
+    }
+
+    private void applyUpdatedMonthsAndCount(
+            Integer newCount,
+            Integer prevCount,
+            String rawMonths,
+            Consumer<Integer> countSetter,
+            Consumer<String> monthsSetter) {
+        if (newCount != null && newCount == 0) {
+            monthsSetter.accept(null);
+            countSetter.accept(0);
+            return;
+        }
+        if (rawMonths != null) {
+            String pruned = ComplianceRetentionService.pruneTo18MonthWindow(rawMonths);
+            monthsSetter.accept(pruned);
+            if (pruned != null) {
+                countSetter.accept(ComplianceRetentionService.countMonthsIn18MonthWindow(pruned));
+            } else if (newCount != null && !newCount.equals(prevCount)) {
+                monthsSetter.accept(null);
+            }
+            return;
+        }
+        if (newCount != null && !newCount.equals(prevCount)) {
+            monthsSetter.accept(null);
+        }
     }
 
     @Transactional

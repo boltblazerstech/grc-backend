@@ -75,6 +75,10 @@ public class ClientDto {
         private String aggregateTurnover;
         private String panNumber;
 
+        // MSME registration (database-cached)
+        private String msmeStatus;
+        private Boolean msmeRegistered;
+
         // Associated client information
         private Long clientId;
         private String clientName;
