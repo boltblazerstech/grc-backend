@@ -79,6 +79,13 @@ public class ClientDto {
         private String msmeStatus;
         private Boolean msmeRegistered;
 
+        // Last successful update timestamps & API health flags for staleness checks
+        private LocalDateTime lastApiSync;
+        private LocalDateTime gstr7LastUpdated;
+        private LocalDateTime msmeLastFetchedAt;
+        private Boolean apiError;
+        private String dataSource;
+
         // Associated client information
         private Long clientId;
         private String clientName;

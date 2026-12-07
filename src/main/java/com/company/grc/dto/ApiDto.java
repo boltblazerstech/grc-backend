@@ -64,7 +64,7 @@ public class ApiDto {
         private String mobile;
         private String email;
         private LocalDateTime createdAt;
-        
+
         private String aadhaarValidation;
         private String coreActivity;
 
@@ -124,5 +124,26 @@ public class ApiDto {
         private String email;
         private String panNumber;
         private String promoters;
+    }
+
+    @Data
+    @Builder
+    @NoArgsConstructor
+    @AllArgsConstructor
+    public static class DirectApiUpdateResponse {
+        private String gstin;
+        /** Overall outcome: "updated", "up_to_date", "partial_error", or "error" */
+        private String status;
+        /** Per-pillar outcomes: "updated", "skipped", or "error" */
+        private String gstStatus;
+        private String gstr7Status;
+        private String msmeStatus;
+        private String gstMessage;
+        private String gstr7Message;
+        private String msmeMessage;
+        private LocalDateTime lastApiSync;
+        private LocalDateTime gstr7LastUpdated;
+        private LocalDateTime msmeLastFetchedAt;
+        private ClientDto.MappedVendorDto vendor;
     }
 }

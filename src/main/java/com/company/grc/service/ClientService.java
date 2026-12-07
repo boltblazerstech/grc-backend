@@ -459,39 +459,88 @@ public class ClientService {
 
         List<ClientDto.MappedVendorDto> result = new ArrayList<>();
         for (Map.Entry<String, List<ClientVendorMappingEntity>> entry : byGstin.entrySet()) {
-            String vendorGstin = entry.getKey();
-            List<ClientVendorMappingEntity> vendorMappings = entry.getValue();
+            result.add(buildGroupMappedVendorDto(entry.getKey(), entry.getValue(), null, msmeCache));
+        }
+        return result;
+    }
 
-            List<ClientDto.ClientInfoDto> linkedClients = new ArrayList<>();
-            for (ClientVendorMappingEntity vm : vendorMappings) {
-                if (vm.getClient() != null) {
-                    linkedClients.add(ClientDto.ClientInfoDto.builder()
-                            .clientId(vm.getClient().getId())
-                            .clientName(vm.getClient().getClientName())
-                            .clientGstin(vm.getClient().getClientGstin())
-                            .build());
-                }
+    /**
+     * Loads a single mapped (or unassigned master-DB) vendor DTO with MSME and last-successful timestamps.
+     */
+    public ClientDto.MappedVendorDto getMappedVendorByGstin(String gstin) {
+        if (gstin == null || gstin.isBlank()) {
+            return null;
+        }
+        String cleanGstin = gstin.trim().toUpperCase(Locale.ENGLISH);
+        Optional<GstDetailsEntity> gstOpt = gstDetailsRepository.findById(cleanGstin);
+        if (gstOpt.isEmpty()) {
+            gstOpt = gstDetailsRepository.findByGstinNormalized(cleanGstin);
+        }
+
+        List<ClientVendorMappingEntity> vendorMappings = mappingRepository.findAllByVendorGstin(cleanGstin);
+        String pan = gstOpt.map(GstDetailsEntity::getPanNumber)
+                .filter(p -> p != null && !p.isBlank())
+                .orElse(cleanGstin.length() >= 12 ? cleanGstin.substring(2, 12) : null);
+
+        MsmeDetailsEntity exactMsme = msmeDetailsRepository.findByGstinIgnoreCase(cleanGstin).orElse(null);
+        MsmeDetailsEntity panMsme = (pan != null && !pan.isBlank())
+                ? msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(pan).orElse(null)
+                : null;
+        MsmeDetailsEntity resolvedMsme = pickFreshestMsme(exactMsme, panMsme);
+
+        Map<String, MsmeDetailsEntity> byGstin = new HashMap<>();
+        Map<String, MsmeDetailsEntity> byPan = new HashMap<>();
+        if (resolvedMsme != null) {
+            byGstin.put(cleanGstin, resolvedMsme);
+            if (pan != null && !pan.isBlank()) {
+                byPan.put(pan.trim().toUpperCase(Locale.ENGLISH), resolvedMsme);
             }
+        }
+        MsmeLookupCache singleCache = new MsmeLookupCache(byGstin, byPan);
 
-            ClientVendorMappingEntity firstMapping = vendorMappings.get(0);
-            Long clientIdVal = firstMapping.getClient() != null ? firstMapping.getClient().getId() : null;
-            String clientNameVal = firstMapping.getClient() != null ? firstMapping.getClient().getClientName() : null;
-            String clientGstinVal = firstMapping.getClient() != null ? firstMapping.getClient().getClientGstin() : null;
+        if (vendorMappings == null || vendorMappings.isEmpty()) {
+            return gstOpt.map(g -> buildMappedVendorDto(g, cleanGstin, null, "Unassigned", null, null, Collections.emptyList(), singleCache))
+                    .orElse(null);
+        }
+        return buildGroupMappedVendorDto(cleanGstin, vendorMappings, gstOpt.orElse(null), singleCache);
+    }
 
-            LocalDateTime latestMappedAt = vendorMappings.stream()
-                    .map(ClientVendorMappingEntity::getMappedAt)
-                    .filter(Objects::nonNull)
-                    .max(Comparator.naturalOrder())
-                    .orElse(firstMapping.getMappedAt());
+    private ClientDto.MappedVendorDto buildGroupMappedVendorDto(
+            String vendorGstin,
+            List<ClientVendorMappingEntity> vendorMappings,
+            GstDetailsEntity preloadedGst,
+            MsmeLookupCache msmeCache) {
+        List<ClientDto.ClientInfoDto> linkedClients = new ArrayList<>();
+        for (ClientVendorMappingEntity vm : vendorMappings) {
+            if (vm.getClient() != null) {
+                linkedClients.add(ClientDto.ClientInfoDto.builder()
+                        .clientId(vm.getClient().getId())
+                        .clientName(vm.getClient().getClientName())
+                        .clientGstin(vm.getClient().getClientGstin())
+                        .build());
+            }
+        }
 
-            Optional<GstDetailsEntity> gstOpt = gstDetailsRepository.findById(vendorGstin);
+        ClientVendorMappingEntity firstMapping = vendorMappings.get(0);
+        Long clientIdVal = firstMapping.getClient() != null ? firstMapping.getClient().getId() : null;
+        String clientNameVal = firstMapping.getClient() != null ? firstMapping.getClient().getClientName() : null;
+        String clientGstinVal = firstMapping.getClient() != null ? firstMapping.getClient().getClientGstin() : null;
+
+        LocalDateTime latestMappedAt = vendorMappings.stream()
+                .map(ClientVendorMappingEntity::getMappedAt)
+                .filter(Objects::nonNull)
+                .max(Comparator.naturalOrder())
+                .orElse(firstMapping.getMappedAt());
+
+        Optional<GstDetailsEntity> gstOpt = Optional.ofNullable(preloadedGst);
+        if (gstOpt.isEmpty()) {
+            gstOpt = gstDetailsRepository.findById(vendorGstin);
             if (gstOpt.isEmpty()) {
                 gstOpt = gstDetailsRepository.findByGstinNormalized(vendorGstin);
             }
-
-            result.add(buildMappedVendorDto(gstOpt.orElse(null), vendorGstin, clientIdVal, clientNameVal, clientGstinVal, latestMappedAt, linkedClients, msmeCache));
         }
-        return result;
+
+        return buildMappedVendorDto(gstOpt.orElse(null), vendorGstin, clientIdVal, clientNameVal, clientGstinVal, latestMappedAt, linkedClients, msmeCache);
     }
 
     private MsmeLookupCache loadMsmeLookupCache() {
@@ -504,8 +553,7 @@ public class ClientService {
             if (m.getPanNumber() != null && !m.getPanNumber().isBlank()) {
                 String panKey = m.getPanNumber().trim().toUpperCase(Locale.ENGLISH);
                 MsmeDetailsEntity existing = byPan.get(panKey);
-                if (existing == null || (m.getLastFetchedAt() != null
-                        && (existing.getLastFetchedAt() == null || m.getLastFetchedAt().isAfter(existing.getLastFetchedAt())))) {
+                if (existing == null || pickFreshestMsme(existing, m) == m) {
                     byPan.put(panKey, m);
                 }
             }
@@ -515,19 +563,32 @@ public class ClientService {
 
     private record MsmeLookupCache(Map<String, MsmeDetailsEntity> byGstin, Map<String, MsmeDetailsEntity> byPan) {
         MsmeDetailsEntity resolve(String gstin, String panNumber) {
-            if (gstin != null && !gstin.isBlank()) {
-                MsmeDetailsEntity exact = byGstin.get(gstin.trim().toUpperCase(Locale.ENGLISH));
-                if (exact != null) return exact;
-            }
+            MsmeDetailsEntity exact = (gstin != null && !gstin.isBlank())
+                    ? byGstin.get(gstin.trim().toUpperCase(Locale.ENGLISH))
+                    : null;
             String effectivePan = panNumber;
             if ((effectivePan == null || effectivePan.isBlank()) && gstin != null && gstin.trim().length() >= 12) {
                 effectivePan = gstin.trim().substring(2, 12);
             }
-            if (effectivePan != null && !effectivePan.isBlank()) {
-                return byPan.get(effectivePan.trim().toUpperCase(Locale.ENGLISH));
-            }
-            return null;
+            MsmeDetailsEntity byPanMatch = (effectivePan != null && !effectivePan.isBlank())
+                    ? byPan.get(effectivePan.trim().toUpperCase(Locale.ENGLISH))
+                    : null;
+            return pickFreshestMsme(exact, byPanMatch);
         }
+    }
+
+    /**
+     * Prefers valid MSME records with the newest lastFetchedAt so sibling GSTINs share fresh PAN lookups.
+     */
+    static MsmeDetailsEntity pickFreshestMsme(MsmeDetailsEntity a, MsmeDetailsEntity b) {
+        if (a == null) return b;
+        if (b == null) return a;
+        LocalDateTime aTs = resolveSuccessfulMsmeTimestamp(a);
+        LocalDateTime bTs = resolveSuccessfulMsmeTimestamp(b);
+        if (aTs == null && bTs == null) return a;
+        if (aTs == null) return b;
+        if (bTs == null) return a;
+        return bTs.isAfter(aTs) ? b : a;
     }
 
     private ClientDto.MappedVendorDto buildMappedVendorDto(
@@ -623,6 +684,12 @@ public class ClientService {
             }
         }
 
+        Boolean apiError = gstOpt.map(GstDetailsEntity::getApiError).orElse(null);
+        String dataSource = gstOpt.map(GstDetailsEntity::getDataSource).orElse(null);
+        LocalDateTime lastApiSync = resolveSuccessfulGstSyncTimestamp(gstOpt.orElse(null), gstStatus);
+        LocalDateTime gstr7LastUpdated = gstOpt.map(GstDetailsEntity::getGstr7LastUpdated).orElse(null);
+        LocalDateTime msmeLastFetchedAt = resolveSuccessfulMsmeTimestamp(msmeEntity);
+
         String reportUrl = frontendUrl + "/vendor-report/" + actualGstin;
 
         return ClientDto.MappedVendorDto.builder()
@@ -651,12 +718,53 @@ public class ClientService {
                 .panNumber(panNumber)
                 .msmeStatus(msmeStatus)
                 .msmeRegistered(msmeRegistered)
+                .lastApiSync(lastApiSync)
+                .gstr7LastUpdated(gstr7LastUpdated)
+                .msmeLastFetchedAt(msmeLastFetchedAt)
+                .apiError(apiError)
+                .dataSource(dataSource)
                 .clientId(clientId)
                 .clientName(clientName)
                 .clientGstin(clientGstin)
                 .linkedClients(linkedClients != null ? linkedClients : Collections.emptyList())
                 .linkedClientCount(linkedClients != null ? linkedClients.size() : 0)
                 .build();
+    }
+
+    /**
+     * Returns lastApiSync only when the stored GST record reflects a healthy, non-error sync.
+     */
+    static LocalDateTime resolveSuccessfulGstSyncTimestamp(GstDetailsEntity gst, String effectiveGstStatus) {
+        if (gst == null || gst.getLastApiSync() == null) {
+            return null;
+        }
+        if (Boolean.TRUE.equals(gst.getApiError())) {
+            return null;
+        }
+        String src = gst.getDataSource();
+        if (src != null && "Error".equalsIgnoreCase(src.trim())) {
+            return null;
+        }
+        if (effectiveGstStatus == null
+                || "Unknown".equalsIgnoreCase(effectiveGstStatus.trim())
+                || "Error".equalsIgnoreCase(effectiveGstStatus.trim())) {
+            return null;
+        }
+        return gst.getLastApiSync();
+    }
+
+    /**
+     * Returns MSME fetch timestamp only when a real status (not DATA_UNAVAILABLE) is cached.
+     */
+    static LocalDateTime resolveSuccessfulMsmeTimestamp(MsmeDetailsEntity msme) {
+        if (msme == null || msme.getLastFetchedAt() == null) {
+            return null;
+        }
+        String status = msme.getMsmeStatus();
+        if (status != null && "DATA_UNAVAILABLE".equalsIgnoreCase(status.trim())) {
+            return null;
+        }
+        return msme.getLastFetchedAt();
     }
 
     /**

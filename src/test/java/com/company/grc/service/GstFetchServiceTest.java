@@ -277,4 +277,31 @@ public class GstFetchServiceTest {
         assertEquals(4, entity.getDelayCountGstr3b());
         assertEquals("Apr, May, Jun, Jul", entity.getDelayedMonthsGstr3b());
     }
+
+    @Test
+    void testRefreshFromApiFailurePreservesPreviousLastApiSync() {
+        GstDetailsRepository repo = Mockito.mock(GstDetailsRepository.class);
+        RpacpcApiService rpacpc = Mockito.mock(RpacpcApiService.class);
+        DeepvueApiService deepvue = Mockito.mock(DeepvueApiService.class);
+        GstFetchService service = new GstFetchService(repo, Mockito.mock(EmailService.class), deepvue, rpacpc);
+
+        java.time.LocalDateTime priorSync = java.time.LocalDateTime.of(2026, 10, 1, 10, 0);
+        GstDetailsEntity existing = GstDetailsEntity.builder()
+                .gstin("27ABCDE1234F1Z5")
+                .gstStatus("Active")
+                .dataSource("API")
+                .apiError(false)
+                .lastApiSync(priorSync)
+                .build();
+
+        Mockito.when(repo.findById("27ABCDE1234F1Z5")).thenReturn(java.util.Optional.of(existing));
+        Mockito.when(repo.save(Mockito.any(GstDetailsEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        Mockito.when(rpacpc.fetchGstDetails("27ABCDE1234F1Z5")).thenThrow(new RuntimeException("RPACPC down"));
+        Mockito.when(deepvue.fetchGstDetails("27ABCDE1234F1Z5")).thenThrow(new RuntimeException("Deepvue down"));
+
+        assertThrows(RuntimeException.class, () -> service.refreshFromApi("27ABCDE1234F1Z5"));
+        assertTrue(Boolean.TRUE.equals(existing.getApiError()));
+        assertEquals("Error", existing.getDataSource());
+        assertEquals(priorSync, existing.getLastApiSync());
+    }
 }

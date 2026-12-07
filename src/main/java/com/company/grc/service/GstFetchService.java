@@ -122,7 +122,6 @@ public class GstFetchService {
                     .source(errMsg)
                     .dataSource("Error")
                     .apiError(true)
-                    .lastApiSync(LocalDateTime.now())
                     .createdAt(LocalDateTime.now())
                     .delayCountGstr1(0)
                     .delayCountGstr3b(0)
@@ -162,7 +161,7 @@ public class GstFetchService {
         } catch (Exception e) {
             entity.setApiError(true);
             entity.setDataSource("Error");
-            entity.setLastApiSync(LocalDateTime.now());
+            // Do not update lastApiSync on failure so staleness checks reflect only successful API syncs
             gstDetailsRepository.save(entity);
             throw new RuntimeException("API error for GSTIN " + gstin + ": " + e.getMessage());
         }

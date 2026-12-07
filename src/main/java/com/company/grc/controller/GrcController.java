@@ -4,6 +4,7 @@ import com.company.grc.dto.ApiDto;
 import com.company.grc.entity.GrcRuleConfigEntity;
 import com.company.grc.service.GrcCalculationService;
 import com.company.grc.service.GrcRuleConfigService;
+import com.company.grc.service.DirectApiUpdateService;
 import com.company.grc.service.GstFetchService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
@@ -22,6 +23,7 @@ public class GrcController {
     private final GrcCalculationService grcCalculationService;
     private final GrcRuleConfigService ruleConfigService;
     private final GstFetchService gstFetchService;
+    private final DirectApiUpdateService directApiUpdateService;
     private final EntityManager entityManager;
     private final JdbcTemplate jdbcTemplate;
 
@@ -29,11 +31,13 @@ public class GrcController {
     public GrcController(GrcCalculationService grcCalculationService,
             GrcRuleConfigService ruleConfigService,
             GstFetchService gstFetchService,
+            DirectApiUpdateService directApiUpdateService,
             EntityManager entityManager,
             JdbcTemplate jdbcTemplate) {
         this.grcCalculationService = grcCalculationService;
         this.ruleConfigService = ruleConfigService;
         this.gstFetchService = gstFetchService;
+        this.directApiUpdateService = directApiUpdateService;
         this.entityManager = entityManager;
         this.jdbcTemplate = jdbcTemplate;
     }
@@ -264,6 +268,21 @@ public class GrcController {
                 request != null ? request.getGstins() : null,
                 request != null ? request.getUpdatedBy() : null);
         return ResponseEntity.ok(results);
+    }
+
+    /**
+     * Selective Direct API Update for a vendor across GSTN/GSTR-1/GSTR-3B (> 1 month),
+     * GSTR-7 (> 1 month), and MSME status (> 12 months).
+     */
+    @PostMapping("/admin/direct-update/{gstin}")
+    public ResponseEntity<?> directApiUpdateVendor(
+            @PathVariable String gstin,
+            @RequestParam(required = false) String updatedBy,
+            @RequestHeader(value = "Role", required = false) String role) {
+        if (!"super_admin".equals(role)) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body("Access denied. super_admin role required.");
+        }
+        return ResponseEntity.ok(directApiUpdateService.directUpdateVendor(gstin, updatedBy));
     }
 
     // ── Rule Config Endpoints ─────────────────────────────────────────────

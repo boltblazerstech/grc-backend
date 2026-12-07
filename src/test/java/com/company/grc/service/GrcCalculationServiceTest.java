@@ -85,6 +85,7 @@ public class GrcCalculationServiceTest {
                 grcCalculationService,
                 Mockito.mock(GrcRuleConfigService.class),
                 gstFetchService,
+                Mockito.mock(DirectApiUpdateService.class),
                 Mockito.mock(EntityManager.class),
                 Mockito.mock(JdbcTemplate.class)
         );
