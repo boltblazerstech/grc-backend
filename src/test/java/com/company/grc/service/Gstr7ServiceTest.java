@@ -227,4 +227,100 @@ public class Gstr7ServiceTest {
                 .andExpect(status().isBadGateway())
                 .andExpect(jsonPath("$.message").value("RPACPC credentials (token or secretKey) are missing."));
     }
+
+    @Test
+    void testManualRefreshSkipsPanToGstWhenGstdNoAlreadyAvailable() throws Exception {
+        String vendorGstin = "03CWHPA4526J1ZT";
+        String pan = "CWHPA4526J";
+        String existingTdsGstin = " 03cwhpa4526j1d2 ";
+        String normalizedTdsGstin = "03CWHPA4526J1D2";
+
+        GstDetailsEntity entity = GstDetailsEntity.builder()
+                .gstin(vendorGstin)
+                .panNumber(pan)
+                .gstdNo(existingTdsGstin)
+                .tradeName("S.S FURNISHERS")
+                .build();
+
+        when(gstDetailsRepository.findById(vendorGstin)).thenReturn(Optional.of(entity));
+        when(gstDetailsRepository.save(any(GstDetailsEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(panHsnConfigRepository.findById(pan)).thenReturn(Optional.of(
+                PanHsnConfigEntity.builder().pan(pan).isApplicable(true).build()
+        ));
+
+        JsonNode bv010Json = objectMapper.readTree("""
+                {
+                  "status": "SUCCESS",
+                  "data": {
+                    "basicDetails": {
+                      "gstin": "03CWHPA4526J1D2",
+                      "registrationStatus": "Active"
+                    },
+                    "filingDetails": {
+                      "currentYear": {
+                        "filingStatus": [[
+                          {"finYear": "2026-2027", "period": "October", "filingDate": "10/11/2026", "returnType": "GSTR7", "status": "Filed"}
+                        ]]
+                      }
+                    }
+                  }
+                }
+                """);
+        when(rpacpcApiService.fetchGstDetails(normalizedTdsGstin)).thenReturn(bv010Json);
+
+        ApiDto.GstAppDetailsResponse expectedResp = ApiDto.GstAppDetailsResponse.builder()
+                .gstin(vendorGstin)
+                .gstdNo(normalizedTdsGstin)
+                .tdsApplicable(true)
+                .gstr7Status("Regular without delay")
+                .grcScore(20)
+                .build();
+        when(grcCalculationService.getDetailsWithScore(vendorGstin)).thenReturn(expectedResp);
+
+        ApiDto.GstAppDetailsResponse actual = gstr7Service.refreshGstr7FromApi(vendorGstin, "ScrapDMS Admin");
+
+        assertEquals(normalizedTdsGstin, actual.getGstdNo());
+        assertEquals(normalizedTdsGstin, entity.getGstdNo());
+        verify(rpacpcApiService, never()).fetchGstinsByPan(anyString());
+        verify(rpacpcApiService).fetchGstDetails(normalizedTdsGstin);
+        verify(gstr7FilingService).saveFilingDetails(eq(vendorGstin), anyList());
+        verify(grcCalculationService).recalculateStoredScore(vendorGstin, "ScrapDMS Admin");
+    }
+
+    @Test
+    void testManualRefreshCallsPanToGstWhenStoredGstdNoIsPlaceholder() throws Exception {
+        String vendorGstin = "03ARNPB1887E2ZY";
+        String pan = "ARNPB1887E";
+
+        GstDetailsEntity entity = GstDetailsEntity.builder()
+                .gstin(vendorGstin)
+                .panNumber(pan)
+                .gstdNo("NA")
+                .build();
+
+        when(gstDetailsRepository.findById(vendorGstin)).thenReturn(Optional.of(entity));
+        when(panHsnConfigRepository.findById(pan)).thenReturn(Optional.empty());
+        when(panHsnConfigRepository.save(any(PanHsnConfigEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        JsonNode bv012NoD = objectMapper.readTree("""
+                {
+                  "status": "SUCCESS",
+                  "data": {
+                    "gstin_res_list": [
+                      {"gstin": "03ARNPB1887E2ZY", "auth_status": "Active", "state_cd": "03"}
+                    ]
+                  }
+                }
+                """);
+        when(rpacpcApiService.fetchGstinsByPan(pan)).thenReturn(bv012NoD);
+        when(grcCalculationService.getDetailsWithScore(vendorGstin)).thenReturn(
+                ApiDto.GstAppDetailsResponse.builder().gstin(vendorGstin).gstr7Status("NA").tdsApplicable(false).build()
+        );
+
+        gstr7Service.refreshGstr7FromApi(vendorGstin, "ScrapDMS Admin");
+
+        verify(rpacpcApiService).fetchGstinsByPan(pan);
+        verify(rpacpcApiService, never()).fetchGstDetails(anyString());
+        verify(gstr7FilingService).clearFilingDetailsAndMarkNa(vendorGstin, null);
+    }
 }
