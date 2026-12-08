@@ -100,10 +100,8 @@ public class GrcCalculationService {
         String trimmedGstin = (gstin != null) ? gstin.trim() : null;
         gstFetchService.validateGstin(trimmedGstin);
 
-        // Determine existing vendor state BEFORE calling upstream APIs so older records never auto-fetch MSME.
         Optional<GrcScoreEntity> existingScoreOpt = grcScoreRepository.findById(trimmedGstin);
         Optional<GstDetailsEntity> existingDetailsOpt = gstDetailsRepository.findById(trimmedGstin);
-        boolean isExistingVendor = existingScoreOpt.isPresent() || existingDetailsOpt.isPresent();
 
         existingDetailsOpt.ifPresent(d -> {
             if (Boolean.TRUE.equals(d.getIsTrashed())) {
@@ -112,7 +110,7 @@ public class GrcCalculationService {
             }
         });
 
-        // Return existing score without re-calling GST API; MSME check uses local DB only (zero external API cost)
+        // Return existing score without re-calling GST API; MSME check uses DB-first and auto-fetches if missing locally
         if (existingScoreOpt.isPresent()) {
             GrcScoreEntity existingScore = existingScoreOpt.get();
             return buildGrcResponse(
@@ -120,14 +118,13 @@ public class GrcCalculationService {
                     existingScore.getScore(),
                     existingScore.getCalculatedAt(),
                     existingDetailsOpt.orElse(null),
-                    fetchMsmeSafely(trimmedGstin, true)
+                    fetchMsmeSafely(trimmedGstin)
             );
         }
 
-        // Genuinely new GSTIN -> API 1: GST company details, API 2: one-time MSME creation lookup.
-        // Existing gst_details without score keeps MSME DB-only.
+        // New or unscored GSTIN -> fetch GST company details + DB-first MSME auto-fetch if missing locally
         GstDetailsEntity details = gstFetchService.getGstDetails(trimmedGstin);
-        MsmeDto.MsmeDetailsResponse msmeResponse = fetchMsmeSafely(trimmedGstin, isExistingVendor);
+        MsmeDto.MsmeDetailsResponse msmeResponse = fetchMsmeSafely(trimmedGstin);
 
         if (Boolean.TRUE.equals(details.getApiError())) {
             GrcScoreEntity errorScore = GrcScoreEntity.builder()
@@ -174,7 +171,7 @@ public class GrcCalculationService {
                 scoreEntity.getScore(),
                 scoreEntity.getCalculatedAt(),
                 details,
-                fetchMsmeSafely(gstin, true)
+                fetchMsmeSafely(gstin)
         );
     }
 
@@ -197,11 +194,9 @@ public class GrcCalculationService {
                 .build();
     }
 
-    private MsmeDto.MsmeDetailsResponse fetchMsmeSafely(String gstin, boolean dbOnly) {
+    private MsmeDto.MsmeDetailsResponse fetchMsmeSafely(String gstin) {
         try {
-            return dbOnly
-                    ? msmeService.getMsmeFromDatabaseOnly(gstin)
-                    : msmeService.getMsmeDetails(gstin, false, false);
+            return msmeService.getMsmeDetails(gstin, false, false);
         } catch (Exception ex) {
             log.warn("MSME lookup failed gracefully for GSTIN {} during GRC calculation: {}", gstin, ex.getMessage());
             String cleanGstin = gstin != null ? gstin.trim().toUpperCase(java.util.Locale.ROOT) : null;

@@ -154,7 +154,9 @@ public class MsmeService {
 
         // 1. Database-First Layer: check local database first (zero external API cost)
         if (!forceRefresh) {
-            Optional<MsmeDetailsEntity> existingOpt = findInDatabase(cleanGstin, cleanPan);
+            Optional<MsmeDetailsEntity> existingOpt = findInDatabase(cleanGstin, cleanPan)
+                    .filter(e -> e.getMsmeStatus() != null
+                            && !"DATA_UNAVAILABLE".equalsIgnoreCase(e.getMsmeStatus().trim()));
             if (existingOpt.isPresent()) {
                 log.info("MSME record found in local database for PAN: {} (GSTIN: {}). Zero external API calls made.", cleanPan, cleanGstin);
                 return mapToResponse(existingOpt.get(), "DATABASE", true, remainingQuota,
