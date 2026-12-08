@@ -21,5 +21,9 @@ public class RpacpcMsmeDto {
         @Builder.Default
         private String consent_text = "I hear by declare my consent agreement for fetching my information via RPACPC API";
         private String pan_number;
+        @Builder.Default
+        private Boolean get_all = true;
+        @Builder.Default
+        private Boolean is_printable = true;
     }
 }

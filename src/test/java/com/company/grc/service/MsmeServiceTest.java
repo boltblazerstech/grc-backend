@@ -377,5 +377,167 @@ public class MsmeServiceTest {
         assertEquals("I hear by declare my consent agreement for fetching my information via RPACPC API",
                 json.get("consent_text").asText());
         assertEquals("ABCDE1234F", json.get("pan_number").asText());
+        assertTrue(json.get("get_all").asBoolean());
+        assertTrue(json.get("is_printable").asBoolean());
+    }
+
+    @Test
+    void testRpacpcBv008UdyamFullDetailsMapsAllFieldsAndLatestEnterpriseType() throws Exception {
+        String rpacpcFullPayload = """
+                {
+                  "pan_number": "AABCJ0355R",
+                  "msme_status": "YES",
+                  "udyam_number": "UDYAM-UP-43-0069567",
+                  "message": "Data fetched successfully",
+                  "udyam_full_details": {
+                    "udyam_registration_number": "UDYAM-UP-43-0069567",
+                    "name_of_enterprise": "M/S J K CEMENT LIMITED",
+                    "organisation_type": "Proprietary",
+                    "major_activity": "Manufacturing",
+                    "gender": "Male",
+                    "social_category": "General",
+                    "date_of_incorporation": "06/07/2023",
+                    "date_of_commencement_of_production/business": "06/07/2023",
+                    "official_address_of_enterprise": {
+                      "flat/door/block_no.": "29/1",
+                      "name_of_premises/_building": "KAMLA TOWER",
+                      "village/town": "NA",
+                      "block": "NA",
+                      "road/street/lane": "DWARIKADHEESH ROAD",
+                      "city": "KANPUR NAGAR",
+                      "state": "UTTAR PRADESH",
+                      "district": "KANPUR NAGAR",
+                      "pin": "208001",
+                      "mobile": "98*****526",
+                      "email": "shambhu.singh@jkcement.com"
+                    },
+                    "unit/plant_locations_details": [
+                      {
+                        "sn": "1",
+                        "unit_name": "M/S J K CEMENT LIMITED",
+                        "city": "KANPUR NAGAR",
+                        "pin": "208001",
+                        "state": "UTTAR PRADESH",
+                        "district": "KANPUR NAGAR"
+                      }
+                    ],
+                    "enterprise_type": [
+                      {"sno.": "1", "data_year": "2024-25", "classification_year": "2026-27", "enterprise_type": "Not An MSME", "classification_date": "23/04/2026"},
+                      {"sno.": "2", "data_year": "2023-24", "classification_year": "2025-26", "enterprise_type": "Not An MSME", "classification_date": "01/04/2025"},
+                      {"sno.": "3", "data_year": "2022-23", "classification_year": "2024-25", "enterprise_type": "Not An MSME", "classification_date": "27/04/2024"},
+                      {"sno.": "4", "data_year": "2021-22", "classification_year": "2023-24", "enterprise_type": "Micro", "classification_date": "07/07/2023"}
+                    ],
+                    "dic": "KANPUR NAGAR",
+                    "msme-dfo": "KANPUR",
+                    "date_of_udyam_registration": "07/07/2023",
+                    "pdf": "JVBERi0xLjQgc3ludGhldGljLXBkZg=="
+                  }
+                }
+                """;
+        JsonNode jsonNode = objectMapper.readTree(rpacpcFullPayload);
+
+        when(msmeDetailsRepository.findByGstinIgnoreCase("20AABCJ0355R1ZL")).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("AABCJ0355R"))
+                .thenReturn(Optional.empty());
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(2L);
+        when(rpacpcApiService.fetchMsmeByPan("AABCJ0355R")).thenReturn(jsonNode);
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetails("20AABCJ0355R1ZL", false, false);
+
+        assertFalse(res.isFromDatabase());
+        assertEquals("RPACPC_BV008", res.getSource());
+        assertEquals("VERIFIED", res.getMsmeStatus());
+        assertEquals("20AABCJ0355R1ZL", res.getGstin());
+        assertEquals("AABCJ0355R", res.getPanNumber());
+        assertEquals("UDYAM-UP-43-0069567", res.getUdyamNumber());
+        assertEquals("M/S J K CEMENT LIMITED", res.getEnterpriseName());
+        assertEquals("Not An MSME", res.getEnterpriseType());
+        assertEquals("Proprietary", res.getOrganizationType());
+        assertEquals("Manufacturing", res.getMajorActivity());
+        assertEquals("06/07/2023", res.getDateOfIncorporation());
+        assertEquals("06/07/2023", res.getDateOfCommencement());
+        assertEquals("07/07/2023", res.getDateOfUdyamRegistration());
+        assertEquals("General", res.getSocialCategory());
+        assertEquals("KANPUR NAGAR", res.getDic());
+        assertEquals("KANPUR", res.getMsmeDi());
+        assertEquals("UTTAR PRADESH", res.getState());
+        assertEquals("KANPUR NAGAR", res.getDistrict());
+        assertEquals("208001", res.getPincode());
+        assertEquals("98*****526", res.getMobile());
+        assertEquals("shambhu.singh@jkcement.com", res.getEmail());
+        assertEquals(47L, res.getDailyAutoQuotaRemaining());
+    }
+
+    @Test
+    void testLegacyPartialRpacpcRecordAutoUpgradesWhenFullDetailsNowFetched() throws Exception {
+        String partialLegacyJson = "{\"pan_number\":\"AABCJ0355R\",\"msme_status\":\"YES\",\"udyam_number\":\"UDYAM-UP-43-0069567\",\"message\":\"Data fetched successfully\"}";
+        MsmeDetailsEntity legacyPartial = MsmeDetailsEntity.builder()
+                .gstin("20AABCJ0355R1ZL")
+                .panNumber("AABCJ0355R")
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-UP-43-0069567")
+                .rawResponseJson(partialLegacyJson)
+                .isManual(false)
+                .build();
+
+        String refreshedFullJson = """
+                {
+                  "pan_number": "AABCJ0355R",
+                  "msme_status": "YES",
+                  "udyam_number": "UDYAM-UP-43-0069567",
+                  "message": "Data fetched successfully",
+                  "udyam_full_details": {
+                    "udyam_registration_number": "UDYAM-UP-43-0069567",
+                    "name_of_enterprise": "M/S J K CEMENT LIMITED",
+                    "organisation_type": "Proprietary",
+                    "major_activity": "Manufacturing",
+                    "date_of_udyam_registration": "07/07/2023",
+                    "dic": "KANPUR NAGAR",
+                    "msme-dfo": "KANPUR",
+                    "enterprise_type": [
+                      {"sno.": "1", "data_year": "2024-25", "classification_year": "2026-27", "enterprise_type": "Not An MSME"}
+                    ],
+                    "official_address_of_enterprise": {
+                      "state": "UTTAR PRADESH",
+                      "district": "KANPUR NAGAR",
+                      "pin": "208001"
+                    }
+                  }
+                }
+                """;
+
+        when(msmeDetailsRepository.findByGstinIgnoreCase("20AABCJ0355R1ZL")).thenReturn(Optional.of(legacyPartial));
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(1L);
+        when(rpacpcApiService.fetchMsmeByPan("AABCJ0355R")).thenReturn(objectMapper.readTree(refreshedFullJson));
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetails("20AABCJ0355R1ZL", false, false);
+
+        assertFalse(res.isFromDatabase());
+        assertEquals("RPACPC_BV008", res.getSource());
+        assertEquals("M/S J K CEMENT LIMITED", res.getEnterpriseName());
+        assertEquals("Not An MSME", res.getEnterpriseType());
+        assertEquals("KANPUR", res.getMsmeDi());
+        verify(rpacpcApiService).fetchMsmeByPan("AABCJ0355R");
+    }
+
+    @Test
+    void testRpacpcMsmeStatusNoWithoutTopLevelStatusCachesAsNo() throws Exception {
+        JsonNode noMsmeJson = objectMapper.readTree(
+                "{\"pan_number\":\"ZZZZZ9999Z\",\"msme_status\":\"NO\",\"udyam_number\":null,\"message\":\"Data fetched successfully\"}");
+
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("ZZZZZ9999Z"))
+                .thenReturn(Optional.empty());
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(0L);
+        when(rpacpcApiService.fetchMsmeByPan("ZZZZZ9999Z")).thenReturn(noMsmeJson);
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeDetailsByPan("ZZZZZ9999Z", false, false);
+
+        assertEquals("NO", res.getMsmeStatus());
+        assertEquals("RPACPC_BV008", res.getSource());
+        verify(msmeDetailsRepository).save(argThat(e -> "NO".equals(e.getMsmeStatus())));
+        verify(msmeApiLogRepository).save(argThat(l -> "NO_RECORD".equals(l.getStatus())));
     }
 }

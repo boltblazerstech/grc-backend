@@ -24,6 +24,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Service
@@ -37,6 +38,7 @@ public class MsmeService {
 
     private static final Pattern PAN_PATTERN = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]{1}$");
     private static final Pattern GSTIN_PATTERN = Pattern.compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$");
+    private static final Pattern YEAR_PATTERN = Pattern.compile("\\b(19|20)\\d{2}\\b");
 
     private final MsmeDetailsRepository msmeDetailsRepository;
     private final MsmeApiLogRepository msmeApiLogRepository;
@@ -153,14 +155,25 @@ public class MsmeService {
         long remainingQuota = Math.max(0, DAILY_AUTO_LIMIT - todayAutoCalls);
 
         // 1. Database-First Layer: check local database first (zero external API cost)
+        MsmeDetailsEntity staleVerifiedFallback = null;
         if (!forceRefresh) {
             Optional<MsmeDetailsEntity> existingOpt = findInDatabase(cleanGstin, cleanPan)
                     .filter(e -> e.getMsmeStatus() != null
                             && !"DATA_UNAVAILABLE".equalsIgnoreCase(e.getMsmeStatus().trim()));
             if (existingOpt.isPresent()) {
-                log.info("MSME record found in local database for PAN: {} (GSTIN: {}). Zero external API calls made.", cleanPan, cleanGstin);
-                return mapToResponse(existingOpt.get(), "DATABASE", true, remainingQuota,
-                        "Retrieved from local database with zero external API cost.");
+                MsmeDetailsEntity existing = existingOpt.get();
+                if (!isIncompleteLegacyRpacpcRecord(existing)) {
+                    log.info("MSME record found in local database for PAN: {} (GSTIN: {}). Zero external API calls made.", cleanPan, cleanGstin);
+                    return mapToResponse(existing, "DATABASE", true, remainingQuota,
+                            "Retrieved from local database with zero external API cost.");
+                }
+                if (!isManual && remainingQuota <= 0) {
+                    log.info("Daily auto MSME quota exhausted; returning existing partial DB record for PAN: {} (GSTIN: {}).", cleanPan, cleanGstin);
+                    return mapToResponse(existing, "DATABASE", true, remainingQuota,
+                            "Retrieved from local database with zero external API cost.");
+                }
+                log.info("Cached RPACPC MSME record for PAN: {} lacks Udyam full details; refreshing once with get_all=true.", cleanPan);
+                staleVerifiedFallback = existing;
             }
         }
 
@@ -192,15 +205,7 @@ public class MsmeService {
             recordLog(today, callType, cleanGstin, cleanPan, 503, LOG_STATUS_NOT_CONFIGURED, missingMsg);
             pruneAuditLogsOlderThan60Days(today);
 
-            return MsmeDto.MsmeDetailsResponse.builder()
-                    .gstin(cleanGstin)
-                    .panNumber(cleanPan)
-                    .msmeStatus("DATA_UNAVAILABLE")
-                    .fromDatabase(false)
-                    .source("API_ERROR")
-                    .dailyAutoQuotaRemaining(remainingQuota)
-                    .message(missingMsg)
-                    .build();
+            return buildFailureOrFallbackResponse(staleVerifiedFallback, cleanGstin, cleanPan, remainingQuota, missingMsg);
         }
 
         // 3. Call RPACPC PAN to MSME API (bv008)
@@ -214,16 +219,9 @@ public class MsmeService {
                 recordLog(today, callType, cleanGstin, cleanPan, parsed.httpStatus(), "FAILED", parsed.message());
                 pruneAuditLogsOlderThan60Days(today);
 
-                return MsmeDto.MsmeDetailsResponse.builder()
-                        .gstin(cleanGstin)
-                        .panNumber(cleanPan)
-                        .msmeStatus("DATA_UNAVAILABLE")
-                        .fromDatabase(false)
-                        .source("API_ERROR")
-                        .dailyAutoQuotaRemaining(updatedRemaining)
-                        .message(parsed.message() != null ? parsed.message()
-                                : "Failed to fetch MSME details from RPACPC API.")
-                        .build();
+                String errMsg = parsed.message() != null ? parsed.message()
+                        : "Failed to fetch MSME details from RPACPC API.";
+                return buildFailureOrFallbackResponse(staleVerifiedFallback, cleanGstin, cleanPan, updatedRemaining, errMsg);
             }
 
             MsmeDetailsEntity entity = resolveEntityForSave(cleanGstin, cleanPan);
@@ -269,16 +267,44 @@ public class MsmeService {
             recordLog(today, callType, cleanGstin, cleanPan, 502, "FAILED", ex.getMessage());
             pruneAuditLogsOlderThan60Days(today);
 
-            return MsmeDto.MsmeDetailsResponse.builder()
-                    .gstin(cleanGstin)
-                    .panNumber(cleanPan)
-                    .msmeStatus("DATA_UNAVAILABLE")
-                    .fromDatabase(false)
-                    .source("API_ERROR")
-                    .dailyAutoQuotaRemaining(updatedRemaining)
-                    .message("RPACPC MSME API error: " + ex.getMessage())
-                    .build();
+            return buildFailureOrFallbackResponse(staleVerifiedFallback, cleanGstin, cleanPan, updatedRemaining,
+                    "RPACPC MSME API error: " + ex.getMessage());
         }
+    }
+
+    private boolean isIncompleteLegacyRpacpcRecord(MsmeDetailsEntity entity) {
+        if (entity == null || Boolean.TRUE.equals(entity.getIsManual())) {
+            return false;
+        }
+        if (!"VERIFIED".equalsIgnoreCase(entity.getMsmeStatus()) || !hasText(entity.getRawResponseJson())) {
+            return false;
+        }
+        ParsedMsmePayload rawExtra = parseRawPayloadQuietly(entity.getRawResponseJson());
+        return !hasText(firstNonBlank(entity.getEnterpriseName(), rawExtra.enterpriseName()))
+                && !hasText(firstNonBlank(entity.getEnterpriseType(), rawExtra.enterpriseType()))
+                && !hasText(firstNonBlank(entity.getOrganizationType(), rawExtra.organizationType()))
+                && !hasText(firstNonBlank(entity.getDateOfUdyamRegistration(), rawExtra.dateOfUdyamRegistration()));
+    }
+
+    private MsmeDto.MsmeDetailsResponse buildFailureOrFallbackResponse(
+            MsmeDetailsEntity staleVerifiedFallback,
+            String cleanGstin,
+            String cleanPan,
+            long remainingQuota,
+            String errorMessage) {
+        if (staleVerifiedFallback != null) {
+            return mapToResponse(staleVerifiedFallback, "DATABASE", true, remainingQuota,
+                    "Retrieved from local database (external detail refresh unavailable).");
+        }
+        return MsmeDto.MsmeDetailsResponse.builder()
+                .gstin(cleanGstin)
+                .panNumber(cleanPan)
+                .msmeStatus("DATA_UNAVAILABLE")
+                .fromDatabase(false)
+                .source("API_ERROR")
+                .dailyAutoQuotaRemaining(remainingQuota)
+                .message(errorMessage)
+                .build();
     }
 
     /**
@@ -489,11 +515,13 @@ public class MsmeService {
         List<JsonNode> addressAndCandidates = collectAddressAndCandidateNodes(candidates);
 
         String statusVal = extractText(candidates, "status", "status_code", "statusCode", "response_code", "responseCode", "code", "success");
+        String msmeStatusVal = extractText(candidates, "msme_status", "msmeStatus");
         String messageVal = extractText(candidates, "message", "msg", "error", "error_message", "errorMessage", "response_message", "responseMessage");
 
         String statusLower = statusVal != null ? statusVal.toLowerCase(Locale.ROOT) : "";
+        String msmeStatusLower = msmeStatusVal != null ? msmeStatusVal.toLowerCase(Locale.ROOT) : "";
         String msgLower = messageVal != null ? messageVal.toLowerCase(Locale.ROOT) : "";
-        String combined = (statusLower + " " + msgLower).trim();
+        String combined = (statusLower + " " + msmeStatusLower + " " + msgLower).trim();
 
         boolean isTransient = containsAny(combined,
                 "unauthori", "invalid token", "invalid key", "invalid secret", "secret key",
@@ -514,19 +542,20 @@ public class MsmeService {
                 "enterprise_category", "enterpriseCategory", "type_of_enterprise", "typeOfEnterprise", "classification");
         String organizationType = extractText(candidates, "organisation_type", "organization_type",
                 "organisationType", "organizationType", "type_of_organisation", "typeOfOrganisation",
-                "entity_type", "entityType");
+                "type_of_organization", "typeOfOrganization", "entity_type", "entityType");
         String majorActivity = extractText(candidates, "major_activity", "majorActivity",
                 "activity", "primary_activity", "primaryActivity");
         String dateOfIncorporation = extractText(candidates, "date_of_incorporation", "dateOfIncorporation",
                 "incorporation_date", "incorporationDate");
         String dateOfCommencement = extractText(candidates, "date_of_commencement", "dateOfCommencement",
-                "commencement_date", "commencementDate", "date_of_commencement_of_production");
+                "commencement_date", "commencementDate",
+                "date_of_commencement_of_production/business", "date_of_commencement_of_production");
         String dateOfUdyamRegistration = extractText(candidates, "date_of_udyam_registration", "dateOfUdyamRegistration",
                 "udyam_registration_date", "udyamRegistrationDate", "registration_date", "registrationDate",
                 "date_of_registration");
         String socialCategory = extractText(candidates, "social_category", "socialCategory", "category");
         String dic = extractText(candidates, "dic", "dic_name", "dicName", "district_industries_centre");
-        String msmeDi = extractText(candidates, "msme_di", "msmeDi", "msme_dfo", "msmeDfo", "msme_d_i");
+        String msmeDi = extractText(candidates, "msme_di", "msmeDi", "msme-dfo", "msme_dfo", "msmeDfo", "msme-di", "msme_d_i");
 
         String state = extractText(addressAndCandidates, "state", "state_name", "stateName");
         String district = extractText(addressAndCandidates, "district", "district_name", "districtName", "city");
@@ -535,12 +564,17 @@ public class MsmeService {
         String email = extractText(addressAndCandidates, "email", "email_id", "emailId", "email_address", "emailAddress", "masked_email");
 
         boolean hasRecord = hasText(udyamNumber) || hasText(enterpriseName);
-        boolean noRecordHint = containsAny(combined,
+        boolean msmeStatusIndicatesNo = "no".equals(msmeStatusLower) || "n".equals(msmeStatusLower)
+                || "false".equals(msmeStatusLower) || "not registered".equals(msmeStatusLower)
+                || "not an msme".equals(msmeStatusLower);
+        boolean noRecordHint = msmeStatusIndicatesNo || containsAny(combined,
                 "no record", "not found", "not registered", "no data", "no udyam",
                 "udyam not found", "record not found", "no msme");
         boolean explicitSuccess = "true".equals(statusLower) || "success".equals(statusLower)
                 || "ok".equals(statusLower) || "verified".equals(statusLower)
-                || "valid".equals(statusLower) || "200".equals(statusLower) || "100".equals(statusLower);
+                || "valid".equals(statusLower) || "200".equals(statusLower) || "100".equals(statusLower)
+                || "yes".equals(msmeStatusLower) || msmeStatusIndicatesNo
+                || msgLower.contains("fetched successfully");
 
         String msmeStatus;
         if (hasRecord && !noRecordHint) {
@@ -565,13 +599,14 @@ public class MsmeService {
 
         String[] wrapperKeys = {
                 "data", "result", "response", "output",
+                "udyam_full_details", "udyamFullDetails", "full_details", "fullDetails",
                 "udyam_details", "udyamDetails", "udyam_data", "udyamData",
                 "msme_details", "msmeDetails", "enterprise_details", "enterpriseDetails",
                 "profile", "main_details", "mainDetails"
         };
 
         int scanLimit = nodes.size();
-        for (int pass = 0; pass < 2; pass++) {
+        for (int pass = 0; pass < 3; pass++) {
             for (int i = 0; i < scanLimit; i++) {
                 JsonNode parent = nodes.get(i);
                 if (parent != null && parent.isObject()) {
@@ -590,8 +625,10 @@ public class MsmeService {
     private List<JsonNode> collectAddressAndCandidateNodes(List<JsonNode> candidates) {
         List<JsonNode> nodes = new ArrayList<>(candidates);
         String[] addressKeys = {
-                "official_address", "officialAddress", "address",
-                "enterprise_address", "enterpriseAddress",
+                "official_address_of_enterprise", "officialAddressOfEnterprise",
+                "official_address", "officialAddress",
+                "unit/plant_locations_details", "unit_plant_locations_details",
+                "address", "enterprise_address", "enterpriseAddress",
                 "communication_address", "communicationAddress"
         };
         for (JsonNode parent : candidates) {
@@ -641,9 +678,18 @@ public class MsmeService {
             return (!text.isEmpty() && !"null".equalsIgnoreCase(text)) ? text : null;
         }
         if (field.isArray() && !field.isEmpty()) {
-            JsonNode latest = field.get(field.size() - 1);
+            JsonNode latest = selectLatestArrayElement(field);
             String fromLatest = readScalarOrNestedText(latest, keyHint);
-            return fromLatest != null ? fromLatest : readScalarOrNestedText(field.get(0), keyHint);
+            if (hasText(fromLatest)) {
+                return fromLatest;
+            }
+            for (JsonNode element : field) {
+                String candidate = readScalarOrNestedText(element, keyHint);
+                if (hasText(candidate)) {
+                    return candidate;
+                }
+            }
+            return null;
         }
         if (field.isObject()) {
             String[] nestedKeys = {keyHint, "enterprise_type", "classification", "type", "value", "name", "description"};
@@ -657,6 +703,45 @@ public class MsmeService {
             }
         }
         return null;
+    }
+
+    private JsonNode selectLatestArrayElement(JsonNode arrayNode) {
+        JsonNode bestElement = arrayNode.get(0);
+        int bestPrimaryYear = -1;
+        int bestSecondaryYear = -1;
+        for (JsonNode element : arrayNode) {
+            if (element == null || !element.isObject()) {
+                continue;
+            }
+            int dataYear = extractYearScore(element, "data_year", "dataYear", "financial_year", "financialYear", "year");
+            int classYear = extractYearScore(element, "classification_year", "classificationYear", "classification_date", "classificationDate");
+            int primary = Math.max(dataYear, classYear);
+            int secondary = Math.min(dataYear, classYear);
+            if (primary > bestPrimaryYear || (primary == bestPrimaryYear && secondary > bestSecondaryYear)) {
+                bestPrimaryYear = primary;
+                bestSecondaryYear = secondary;
+                bestElement = element;
+            }
+        }
+        return bestElement;
+    }
+
+    private int extractYearScore(JsonNode obj, String... keys) {
+        for (String key : keys) {
+            JsonNode node = obj.get(key);
+            if (node != null && node.isValueNode()) {
+                String val = node.asText("").trim();
+                Matcher m = YEAR_PATTERN.matcher(val);
+                if (m.find()) {
+                    try {
+                        return Integer.parseInt(m.group());
+                    } catch (NumberFormatException ignored) {
+                        // Fall through to next key
+                    }
+                }
+            }
+        }
+        return -1;
     }
 
     private boolean isFailureHttpStatusCode(String statusLower) {

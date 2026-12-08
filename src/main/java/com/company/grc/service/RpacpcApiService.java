@@ -151,6 +151,8 @@ public class RpacpcApiService {
                 .consent("Y")
                 .consent_text(CONSENT_TEXT)
                 .pan_number(cleanPan)
+                .get_all(true)
+                .is_printable(true)
                 .build();
 
         return postToRpacpc(msmeEndpoint, payload, "MSME (bv008)");
