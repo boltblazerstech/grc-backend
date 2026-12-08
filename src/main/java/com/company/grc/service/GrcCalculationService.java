@@ -97,7 +97,7 @@ public class GrcCalculationService {
      */
     @Transactional
     public ApiDto.GrcResponse calculateScore(String gstin) {
-        String trimmedGstin = (gstin != null) ? gstin.trim() : null;
+        String trimmedGstin = (gstin != null) ? gstin.trim().toUpperCase(java.util.Locale.ROOT) : null;
         gstFetchService.validateGstin(trimmedGstin);
 
         Optional<GrcScoreEntity> existingScoreOpt = grcScoreRepository.findById(trimmedGstin);
@@ -117,6 +117,7 @@ public class GrcCalculationService {
                     trimmedGstin,
                     existingScore.getScore(),
                     existingScore.getCalculatedAt(),
+                    existingScore.getUpdatedBy(),
                     existingDetailsOpt.orElse(null),
                     fetchMsmeSafely(trimmedGstin)
             );
@@ -138,6 +139,7 @@ public class GrcCalculationService {
                     trimmedGstin,
                     config.DUMMY_DEFAULT_SCORE,
                     errorScore.getCalculatedAt(),
+                    errorScore.getUpdatedBy(),
                     details,
                     msmeResponse
             );
@@ -152,6 +154,7 @@ public class GrcCalculationService {
                 trimmedGstin,
                 scoreEntity.getScore(),
                 scoreEntity.getCalculatedAt(),
+                scoreEntity.getUpdatedBy(),
                 freshDetails,
                 msmeResponse
         );
@@ -159,35 +162,40 @@ public class GrcCalculationService {
 
     @Transactional
     public ApiDto.GrcResponse forceCalculateScore(String gstin) {
-        gstFetchService.getGstDetails(gstin);
-        recalculateStoredScore(gstin);
+        String trimmedGstin = (gstin != null) ? gstin.trim().toUpperCase(java.util.Locale.ROOT) : null;
+        gstFetchService.getGstDetails(trimmedGstin);
+        recalculateStoredScore(trimmedGstin);
 
-        GrcScoreEntity scoreEntity = grcScoreRepository.findById(gstin)
-                .orElseThrow(() -> new RuntimeException("Score not found after recalculation for: " + gstin));
-        GstDetailsEntity details = gstDetailsRepository.findById(gstin).orElse(null);
+        GrcScoreEntity scoreEntity = grcScoreRepository.findById(trimmedGstin)
+                .orElseThrow(() -> new RuntimeException("Score not found after recalculation for: " + trimmedGstin));
+        GstDetailsEntity details = gstDetailsRepository.findById(trimmedGstin).orElse(null);
 
         return buildGrcResponse(
-                gstin,
+                trimmedGstin,
                 scoreEntity.getScore(),
                 scoreEntity.getCalculatedAt(),
+                scoreEntity.getUpdatedBy(),
                 details,
-                fetchMsmeSafely(gstin)
+                fetchMsmeSafely(trimmedGstin)
         );
     }
 
     private ApiDto.GrcResponse buildGrcResponse(String gstin,
                                                 Integer score,
                                                 LocalDateTime calculatedAt,
+                                                String scoreUpdatedBy,
                                                 GstDetailsEntity details,
                                                 MsmeDto.MsmeDetailsResponse msme) {
         String gstr7Status = details != null
                 ? buildGstr7FilingStatus(details.getGstr7Status(), details.getGstr7DelayCount(), details.getGstr7MissedCount())
                 : "NA";
-        boolean gstr7Unavailable = gstr7Status == null || "NA".equalsIgnoreCase(gstr7Status.trim());
+        boolean isApiError = details != null && Boolean.TRUE.equals(details.getApiError());
+        boolean isErrorDefault = "Error-Default".equalsIgnoreCase(scoreUpdatedBy);
+        boolean scoreUnavailable = score == null || isApiError || isErrorDefault;
         return ApiDto.GrcResponse.builder()
                 .gstin(gstin)
-                .grcScore(gstr7Unavailable ? "NA" : score)
-                .calculatedAt(gstr7Unavailable ? "NA" : calculatedAt)
+                .grcScore(scoreUnavailable ? "NA" : score)
+                .calculatedAt(scoreUnavailable ? "NA" : calculatedAt)
                 .gstr7FilingStatus(gstr7Status)
                 .reportUrl(buildReportUrl(gstin))
                 .msme(msme)

@@ -276,6 +276,10 @@ public class MsmeService {
         if (entity == null || Boolean.TRUE.equals(entity.getIsManual())) {
             return false;
         }
+        // Avoid repeatedly burning daily auto quota on the same PAN within the same calendar day
+        if (entity.getLastFetchedAt() != null && entity.getLastFetchedAt().toLocalDate().equals(LocalDate.now())) {
+            return false;
+        }
         if (!"VERIFIED".equalsIgnoreCase(entity.getMsmeStatus()) || !hasText(entity.getRawResponseJson())) {
             return false;
         }

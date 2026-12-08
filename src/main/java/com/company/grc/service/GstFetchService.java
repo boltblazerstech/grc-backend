@@ -58,7 +58,7 @@ public class GstFetchService {
      */
     @Transactional
     public GstDetailsEntity getGstDetails(String gstin) {
-        String trimmed = (gstin != null) ? gstin.trim() : null;
+        String trimmed = (gstin != null) ? gstin.trim().toUpperCase(Locale.ROOT) : null;
         validateGstin(trimmed);
         Optional<GstDetailsEntity> existing = gstDetailsRepository.findById(trimmed);
         if (existing.isPresent()) {
