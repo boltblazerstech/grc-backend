@@ -3,6 +3,7 @@ package com.company.grc.service;
 import com.company.grc.dto.DeepvueGstDto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -37,7 +38,9 @@ public class DeepvueApiService {
     private String cachedToken;
     private LocalDateTime tokenExpiresAt;
 
-    public DeepvueApiService(RestTemplate restTemplate, ObjectMapper objectMapper) {
+    public DeepvueApiService(
+            @Qualifier("externalApiRestTemplate") RestTemplate restTemplate,
+            ObjectMapper objectMapper) {
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper;
     }

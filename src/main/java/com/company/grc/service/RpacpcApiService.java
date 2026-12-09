@@ -1,13 +1,15 @@
 package com.company.grc.service;
 
+import com.company.grc.GrcApplication;
 import com.company.grc.dto.RpacpcGstDto;
 import com.company.grc.dto.RpacpcMsmeDto;
 import com.company.grc.dto.RpacpcPanToGstDto;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
@@ -44,14 +46,18 @@ public class RpacpcApiService {
     @Value("${rpacpc.daily-limit:50}")
     private int dailyLimit;
 
-    private final RestTemplate restTemplate = createRestTemplate();
+    private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    private static RestTemplate createRestTemplate() {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(8_000);
-        factory.setReadTimeout(20_000);
-        return new RestTemplate(factory);
+    public RpacpcApiService() {
+        this(GrcApplication.createRestTemplateWithTimeouts(10_000, 20_000));
+    }
+
+    @Autowired
+    public RpacpcApiService(@Qualifier("externalApiRestTemplate") RestTemplate restTemplate) {
+        this.restTemplate = restTemplate != null
+                ? restTemplate
+                : GrcApplication.createRestTemplateWithTimeouts(10_000, 20_000);
     }
 
     // In-memory cost control daily hit tracker for bv010 (bv008 uses DB-backed limit in MsmeService)

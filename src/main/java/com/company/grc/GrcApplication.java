@@ -4,6 +4,7 @@ import jakarta.annotation.PostConstruct;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -28,12 +29,22 @@ public class GrcApplication {
         System.out.println("[GrcApplication] JVM timezone set to: " + TimeZone.getDefault().getID());
     }
 
-    @Bean
-    public RestTemplate restTemplate() {
+    public static RestTemplate createRestTemplateWithTimeouts(int connectTimeoutMs, int readTimeoutMs) {
         SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(15_000);  // 15 seconds to establish connection
-        factory.setReadTimeout(120_000);    // 120 seconds to read response for AI ops
+        factory.setConnectTimeout(connectTimeoutMs);
+        factory.setReadTimeout(readTimeoutMs);
         return new RestTemplate(factory);
+    }
+
+    @Bean
+    @Primary
+    public RestTemplate restTemplate() {
+        return createRestTemplateWithTimeouts(15_000, 120_000); // 120s read timeout for AI ops
+    }
+
+    @Bean(name = "externalApiRestTemplate")
+    public RestTemplate externalApiRestTemplate() {
+        return createRestTemplateWithTimeouts(10_000, 20_000);  // 10s connect / 20s read for RPACPC & Deepvue
     }
 
     @Bean
