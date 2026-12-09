@@ -453,6 +453,10 @@ public class MsmeServiceTest {
         assertEquals("UDYAM-UP-43-0069567", res.getUdyamNumber());
         assertEquals("M/S J K CEMENT LIMITED", res.getEnterpriseName());
         assertEquals("Not An MSME", res.getEnterpriseType());
+        assertEquals("2026-27", res.getClassificationYear());
+        assertEquals("Not An MSME", res.getLastYearEnterpriseType());
+        assertEquals("2025-26", res.getLastYearClassificationYear());
+        assertEquals("2023-24", res.getLastYearDataYear());
         assertEquals("Proprietary", res.getOrganizationType());
         assertEquals("Manufacturing", res.getMajorActivity());
         assertEquals("06/07/2023", res.getDateOfIncorporation());
@@ -539,5 +543,53 @@ public class MsmeServiceTest {
         assertEquals("RPACPC_BV008", res.getSource());
         verify(msmeDetailsRepository).save(argThat(e -> "NO".equals(e.getMsmeStatus())));
         verify(msmeApiLogRepository).save(argThat(l -> "NO_RECORD".equals(l.getStatus())));
+    }
+
+    @Test
+    void testLastYearEnterpriseTypeExtractedFromUnsortedHistoryAndCachedRawJson() throws Exception {
+        String rawJson = """
+                {
+                  "pan_number": "AABCS1234D",
+                  "msme_status": "YES",
+                  "udyam_number": "UDYAM-DL-06-0024762",
+                  "message": "Data fetched successfully",
+                  "udyam_full_details": {
+                    "udyam_registration_number": "UDYAM-DL-06-0024762",
+                    "name_of_enterprise": "DELHI STEEL WORKS",
+                    "date_of_udyam_registration": "23/08/2021",
+                    "enterprise_type": [
+                      {"sno.": "4", "data_year": "2022-23", "classification_year": "2024-25", "enterprise_type": "Micro", "classification_date": "05/04/2024"},
+                      {"sno.": "2", "data_year": "2024-25", "classification_year": "2026-27", "enterprise_type": "Small", "classification_date": "18/05/2026"},
+                      {"sno.": "3", "data_year": "2023-24", "classification_year": "2025-26", "enterprise_type": "Micro", "classification_date": "01/04/2025"},
+                      {"sno.": "1", "data_year": "2024-25", "classification_year": "2026-27", "enterprise_type": "Micro", "classification_date": "02/04/2026"}
+                    ]
+                  }
+                }
+                """;
+
+        MsmeDetailsEntity stored = MsmeDetailsEntity.builder()
+                .gstin("07AABCS1234D1Z1")
+                .panNumber("AABCS1234D")
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-DL-06-0024762")
+                .enterpriseName("DELHI STEEL WORKS")
+                .enterpriseType("Small")
+                .dateOfUdyamRegistration("23/08/2021")
+                .rawResponseJson(rawJson)
+                .build();
+
+        when(msmeDetailsRepository.findByGstinIgnoreCase("07AABCS1234D1Z1")).thenReturn(Optional.of(stored));
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(0L);
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeFromDatabaseOnly("07AABCS1234D1Z1");
+
+        assertTrue(res.isFromDatabase());
+        assertEquals("Small", res.getEnterpriseType());
+        assertEquals("2026-27", res.getClassificationYear());
+        assertEquals("Micro", res.getLastYearEnterpriseType());
+        assertEquals("2025-26", res.getLastYearClassificationYear());
+        assertEquals("2023-24", res.getLastYearDataYear());
+        verifyNoInteractions(rpacpcApiService);
     }
 }

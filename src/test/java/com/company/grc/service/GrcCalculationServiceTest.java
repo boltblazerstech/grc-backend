@@ -427,4 +427,49 @@ public class GrcCalculationServiceTest {
         assertEquals(1, afterUpdate.getDelayCountGstr3b());
         assertNull(afterUpdate.getDelayedMonthsGstr3b());
     }
+
+    @Test
+    void testUpdateGstDetailsAddsEditsAndRemovesDelayedMonths() {
+        String gstin = "06AETPS3527H1Z2";
+        GstDetailsEntity details = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .gstStatus("Active")
+                .delayCountGstr1(1)
+                .delayedMonthsGstr1("Jun")
+                .delayCountGstr3b(2)
+                .delayedMonthsGstr3b("Jul, Aug")
+                .build();
+
+        when(gstDetailsRepository.findById(gstin)).thenReturn(Optional.of(details));
+        when(gstDetailsRepository.save(any(GstDetailsEntity.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(ruleEngine.calculateScore(any())).thenReturn(new BigDecimal("18"));
+        when(grcScoreRepository.findById(gstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findByGstinIgnoreCase(gstin)).thenReturn(Optional.empty());
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc("AETPS3527H"))
+                .thenReturn(Optional.empty());
+
+        // Add months to GSTR-1 and remove one month from GSTR-3B
+        ApiDto.GstDetailsUpdateRequest addAndRemoveReq = new ApiDto.GstDetailsUpdateRequest();
+        addAndRemoveReq.setDelayCountGstr1(3);
+        addAndRemoveReq.setDelayedMonthsGstr1("Jun, Jul, Aug");
+        addAndRemoveReq.setDelayCountGstr3b(1);
+        addAndRemoveReq.setDelayedMonthsGstr3b("Jul");
+        addAndRemoveReq.setUpdatedBy("Admin");
+
+        ApiDto.GstAppDetailsResponse updated = grcCalculationService.updateGstDetails(gstin, addAndRemoveReq);
+        assertEquals(3, updated.getDelayCountGstr1());
+        assertEquals("Jun, Jul, Aug", updated.getDelayedMonthsGstr1());
+        assertEquals(1, updated.getDelayCountGstr3b());
+        assertEquals("Jul", updated.getDelayedMonthsGstr3b());
+
+        // Removing all delayed months clears the months text cleanly
+        ApiDto.GstDetailsUpdateRequest clearReq = new ApiDto.GstDetailsUpdateRequest();
+        clearReq.setDelayCountGstr3b(0);
+        clearReq.setDelayedMonthsGstr3b("");
+        clearReq.setUpdatedBy("Admin");
+
+        ApiDto.GstAppDetailsResponse cleared = grcCalculationService.updateGstDetails(gstin, clearReq);
+        assertEquals(0, cleared.getDelayCountGstr3b());
+        assertNull(cleared.getDelayedMonthsGstr3b());
+    }
 }

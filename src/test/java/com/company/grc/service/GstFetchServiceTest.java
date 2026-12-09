@@ -304,4 +304,53 @@ public class GstFetchServiceTest {
         assertEquals("Error", existing.getDataSource());
         assertEquals(priorSync, existing.getLastApiSync());
     }
+
+    @Test
+    void testRpacpcCapturesDelayedMonthsFromTopLevelFilingStatusAndNumericPeriod() throws Exception {
+        String json = """
+                {
+                  "status": "SUCCESS",
+                  "data": {
+                    "basicDetails": {
+                      "gstin": "06AETPS3527H1Z2",
+                      "tradeNam": "CHHABRA STEEL TRADERS",
+                      "aggreTurnOver": "Slab: Rs. 5 Cr. to 25 Cr.",
+                      "registrationStatus": "Active"
+                    },
+                    "filingStatus": [
+                      {"fin_year": "2026-2027", "month": "04", "date_of_filling": "10/05/2026", "rtnType": "GSTR1", "status": "Filed"},
+                      {"fin_year": "2026-2027", "month": "05", "date_of_filling": "10/06/2026", "rtnType": "GSTR1", "status": "Filed"},
+                      {"fin_year": "2026-2027", "month": "06", "date_of_filling": "20/07/2026", "rtnType": "GSTR1", "status": "Filed"},
+                      {"fin_year": "2026-2027", "month": "07", "date_of_filling": "18/08/2026", "rtnType": "GSTR1", "status": "Filed"},
+                      {"fin_year": "2026-2027", "month": "08", "date_of_filling": "10/09/2026", "rtnType": "GSTR1", "status": "Filed"},
+                      {"fin_year": "2026-2027", "month": "09", "date_of_filling": "10/10/2026", "rtnType": "GSTR1", "status": "Filed"},
+                      {"fin_year": "2026-2027", "month": "10", "date_of_filling": "10/11/2026", "rtnType": "GSTR1", "status": "Filed"}
+                    ],
+                    "filingDetails": {
+                      "fy2026_2027": {
+                        "filingStatus": [
+                          {"finYear": "2026-2027", "taxPrd": "4",  "filingDate": "20/05/2026", "retType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "taxPrd": "5",  "filingDate": "20/06/2026", "retType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "taxPrd": "6",  "filingDate": "20/07/2026", "retType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "taxPrd": "7",  "filingDate": "20/08/2026", "retType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "taxPrd": "8",  "filingDate": "25/09/2026", "retType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "taxPrd": "9",  "filingDate": "20/10/2026", "retType": "GSTR3B", "status": "Filed"},
+                          {"finYear": "2026-2027", "taxPrd": "10", "filingDate": "20/11/2026", "retType": "GSTR3B", "status": "Filed"}
+                        ]
+                      }
+                    }
+                  }
+                }
+                """;
+
+        JsonNode root = objectMapper.readTree(json);
+        GstDetailsEntity entity = GstDetailsEntity.builder().gstin("06AETPS3527H1Z2").build();
+
+        gstFetchService.mapRpacpcJsonToEntity(entity, root, LocalDate.of(2026, 12, 5));
+
+        assertEquals(2, entity.getDelayCountGstr1());
+        assertEquals("Jun, Jul", entity.getDelayedMonthsGstr1());
+        assertEquals(1, entity.getDelayCountGstr3b());
+        assertEquals("Aug", entity.getDelayedMonthsGstr3b());
+    }
 }

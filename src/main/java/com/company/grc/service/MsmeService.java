@@ -39,6 +39,8 @@ public class MsmeService {
     private static final Pattern PAN_PATTERN = Pattern.compile("^[A-Z]{5}[0-9]{4}[A-Z]{1}$");
     private static final Pattern GSTIN_PATTERN = Pattern.compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[0-9A-Z]{1}Z[0-9A-Z]{1}$");
     private static final Pattern YEAR_PATTERN = Pattern.compile("\\b(19|20)\\d{2}\\b");
+    private static final Pattern DMY_DATE_PATTERN = Pattern.compile("^(\\d{1,2})[/-](\\d{1,2})[/-]((?:19|20)\\d{2})");
+    private static final Pattern YMD_DATE_PATTERN = Pattern.compile("^((?:19|20)\\d{2})[/-](\\d{1,2})[/-](\\d{1,2})");
 
     private final MsmeDetailsRepository msmeDetailsRepository;
     private final MsmeApiLogRepository msmeApiLogRepository;
@@ -478,6 +480,10 @@ public class MsmeService {
                 .udyamNumber(firstNonBlank(entity.getUdyamNumber(), rawExtra.udyamNumber()))
                 .enterpriseName(firstNonBlank(entity.getEnterpriseName(), rawExtra.enterpriseName()))
                 .enterpriseType(firstNonBlank(entity.getEnterpriseType(), rawExtra.enterpriseType()))
+                .classificationYear(rawExtra.classificationYear())
+                .lastYearEnterpriseType(rawExtra.lastYearEnterpriseType())
+                .lastYearClassificationYear(rawExtra.lastYearClassificationYear())
+                .lastYearDataYear(rawExtra.lastYearDataYear())
                 .organizationType(firstNonBlank(entity.getOrganizationType(), rawExtra.organizationType()))
                 .majorActivity(firstNonBlank(entity.getMajorActivity(), rawExtra.majorActivity()))
                 .dateOfIncorporation(firstNonBlank(entity.getDateOfIncorporation(), rawExtra.dateOfIncorporation()))
@@ -542,8 +548,11 @@ public class MsmeService {
                 "registration_number", "registrationNumber", "udyam");
         String enterpriseName = extractText(candidates, "enterprise_name", "enterpriseName",
                 "name_of_enterprise", "nameOfEnterprise", "unit_name", "unitName", "company_name", "companyName", "name");
-        String enterpriseType = extractText(candidates, "enterprise_type", "enterpriseType",
-                "enterprise_category", "enterpriseCategory", "type_of_enterprise", "typeOfEnterprise", "classification");
+        EnterpriseTypeHistory typeHistory = extractEnterpriseTypeHistory(candidates);
+        String enterpriseType = firstNonBlank(
+                typeHistory.currentType(),
+                extractText(candidates, "enterprise_type", "enterpriseType",
+                        "enterprise_category", "enterpriseCategory", "type_of_enterprise", "typeOfEnterprise", "classification"));
         String organizationType = extractText(candidates, "organisation_type", "organization_type",
                 "organisationType", "organizationType", "type_of_organisation", "typeOfOrganisation",
                 "type_of_organization", "typeOfOrganization", "entity_type", "entityType");
@@ -591,7 +600,12 @@ public class MsmeService {
 
         return new ParsedMsmePayload(
                 false, 200, messageVal, msmeStatus,
-                udyamNumber, enterpriseName, enterpriseType, organizationType, majorActivity,
+                udyamNumber, enterpriseName, enterpriseType,
+                typeHistory.currentClassificationYear(),
+                typeHistory.lastYearType(),
+                typeHistory.lastYearClassificationYear(),
+                typeHistory.lastYearDataYear(),
+                organizationType, majorActivity,
                 dateOfIncorporation, dateOfCommencement, dateOfUdyamRegistration,
                 socialCategory, dic, msmeDi, state, district, pincode, mobile, email
         );
@@ -709,11 +723,91 @@ public class MsmeService {
         return null;
     }
 
+    private EnterpriseTypeHistory extractEnterpriseTypeHistory(List<JsonNode> candidates) {
+        String[] typeKeys = {"enterprise_type", "enterpriseType", "enterprise_category",
+                "enterpriseCategory", "type_of_enterprise", "typeOfEnterprise", "classification"};
+        for (JsonNode node : candidates) {
+            if (node == null || !node.isObject()) {
+                continue;
+            }
+            for (String key : typeKeys) {
+                JsonNode field = node.get(key);
+                if (field != null && field.isArray() && !field.isEmpty()) {
+                    List<JsonNode> sorted = sortArrayElementsNewestFirst(field);
+                    List<EnterpriseTypeEntry> entries = new ArrayList<>();
+                    for (JsonNode el : sorted) {
+                        String label = readScalarOrNestedText(el, key);
+                        if (hasText(label)) {
+                            String classYr = readElementText(el, "classification_year", "classificationYear");
+                            String dataYr = readElementText(el, "data_year", "dataYear", "financial_year", "financialYear", "year");
+                            int distYear = resolveDistinguishingYear(el);
+                            entries.add(new EnterpriseTypeEntry(label, classYr, dataYr, distYear));
+                        }
+                    }
+                    if (!entries.isEmpty()) {
+                        EnterpriseTypeEntry latest = entries.get(0);
+                        EnterpriseTypeEntry lastYear = findPreviousYearEntry(entries, latest);
+                        return new EnterpriseTypeHistory(
+                                latest.enterpriseType(),
+                                firstNonBlank(latest.classificationYear(), latest.dataYear()),
+                                lastYear != null ? lastYear.enterpriseType() : null,
+                                lastYear != null ? lastYear.classificationYear() : null,
+                                lastYear != null ? lastYear.dataYear() : null
+                        );
+                    }
+                }
+            }
+        }
+        return EnterpriseTypeHistory.empty();
+    }
+
+    private EnterpriseTypeEntry findPreviousYearEntry(List<EnterpriseTypeEntry> sortedEntries, EnterpriseTypeEntry latest) {
+        if (sortedEntries.size() < 2) {
+            return null;
+        }
+        if (latest.distinguishingYear() > 0) {
+            for (int i = 1; i < sortedEntries.size(); i++) {
+                EnterpriseTypeEntry candidate = sortedEntries.get(i);
+                if (candidate.distinguishingYear() > 0 && candidate.distinguishingYear() < latest.distinguishingYear()) {
+                    return candidate;
+                }
+            }
+            return null;
+        }
+        return sortedEntries.get(1);
+    }
+
+    private int resolveDistinguishingYear(JsonNode element) {
+        int classYear = extractYearScore(element, "classification_year", "classificationYear", "classification_date", "classificationDate");
+        if (classYear > 0) {
+            return classYear;
+        }
+        return extractYearScore(element, "data_year", "dataYear", "financial_year", "financialYear", "year");
+    }
+
+    private String readElementText(JsonNode node, String... keys) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        for (String key : keys) {
+            String val = readScalarOrNestedText(node.get(key), key);
+            if (hasText(val)) {
+                return val;
+            }
+        }
+        return null;
+    }
+
     private JsonNode selectLatestArrayElement(JsonNode arrayNode) {
-        JsonNode bestElement = arrayNode.get(0);
-        int bestPrimaryYear = -1;
-        int bestSecondaryYear = -1;
-        for (JsonNode element : arrayNode) {
+        List<JsonNode> sorted = sortArrayElementsNewestFirst(arrayNode);
+        return sorted.isEmpty() ? arrayNode.get(0) : sorted.get(0);
+    }
+
+    private List<JsonNode> sortArrayElementsNewestFirst(JsonNode arrayNode) {
+        record IndexedElement(int index, int primaryYear, int secondaryYear, int dateScore, JsonNode node) {}
+        List<IndexedElement> items = new ArrayList<>();
+        for (int i = 0; i < arrayNode.size(); i++) {
+            JsonNode element = arrayNode.get(i);
             if (element == null || !element.isObject()) {
                 continue;
             }
@@ -721,13 +815,45 @@ public class MsmeService {
             int classYear = extractYearScore(element, "classification_year", "classificationYear", "classification_date", "classificationDate");
             int primary = Math.max(dataYear, classYear);
             int secondary = Math.min(dataYear, classYear);
-            if (primary > bestPrimaryYear || (primary == bestPrimaryYear && secondary > bestSecondaryYear)) {
-                bestPrimaryYear = primary;
-                bestSecondaryYear = secondary;
-                bestElement = element;
-            }
+            int dateScore = parseDateScore(readElementText(element, "classification_date", "classificationDate"));
+            items.add(new IndexedElement(i, primary, secondary, dateScore, element));
         }
-        return bestElement;
+        items.sort((a, b) -> {
+            int cmp = Integer.compare(b.primaryYear(), a.primaryYear());
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(b.secondaryYear(), a.secondaryYear());
+            if (cmp != 0) return cmp;
+            cmp = Integer.compare(b.dateScore(), a.dateScore());
+            if (cmp != 0) return cmp;
+            return Integer.compare(a.index(), b.index());
+        });
+        List<JsonNode> sorted = new ArrayList<>(items.size());
+        for (IndexedElement item : items) {
+            sorted.add(item.node());
+        }
+        return sorted;
+    }
+
+    private int parseDateScore(String dateStr) {
+        if (!hasText(dateStr)) {
+            return 0;
+        }
+        String trimmed = dateStr.trim();
+        Matcher dmy = DMY_DATE_PATTERN.matcher(trimmed);
+        if (dmy.find()) {
+            int day = Integer.parseInt(dmy.group(1));
+            int month = Integer.parseInt(dmy.group(2));
+            int year = Integer.parseInt(dmy.group(3));
+            return year * 10000 + month * 100 + day;
+        }
+        Matcher ymd = YMD_DATE_PATTERN.matcher(trimmed);
+        if (ymd.find()) {
+            int year = Integer.parseInt(ymd.group(1));
+            int month = Integer.parseInt(ymd.group(2));
+            int day = Integer.parseInt(ymd.group(3));
+            return year * 10000 + month * 100 + day;
+        }
+        return 0;
     }
 
     private int extractYearScore(JsonNode obj, String... keys) {
@@ -796,6 +922,25 @@ public class MsmeService {
         return value.substring(0, maxLen);
     }
 
+    private record EnterpriseTypeEntry(
+            String enterpriseType,
+            String classificationYear,
+            String dataYear,
+            int distinguishingYear
+    ) {}
+
+    private record EnterpriseTypeHistory(
+            String currentType,
+            String currentClassificationYear,
+            String lastYearType,
+            String lastYearClassificationYear,
+            String lastYearDataYear
+    ) {
+        static EnterpriseTypeHistory empty() {
+            return new EnterpriseTypeHistory(null, null, null, null, null);
+        }
+    }
+
     private record ParsedMsmePayload(
             boolean transientError,
             int httpStatus,
@@ -804,6 +949,10 @@ public class MsmeService {
             String udyamNumber,
             String enterpriseName,
             String enterpriseType,
+            String classificationYear,
+            String lastYearEnterpriseType,
+            String lastYearClassificationYear,
+            String lastYearDataYear,
             String organizationType,
             String majorActivity,
             String dateOfIncorporation,
@@ -821,14 +970,14 @@ public class MsmeService {
         static ParsedMsmePayload error(int httpStatus, String message) {
             return new ParsedMsmePayload(
                     true, httpStatus, message, "DATA_UNAVAILABLE",
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
             );
         }
 
         static ParsedMsmePayload empty() {
             return new ParsedMsmePayload(
                     false, 200, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
             );
         }
     }

@@ -298,17 +298,30 @@ public class GstFetchService {
         Map<String, DeepvueGstDto.FilingEntry> filingMap = new HashMap<>();
         if (data == null) return List.of();
 
-        if (data.has("filingDetails") && data.get("filingDetails").isObject()) {
+        if (data.has("filingDetails")) {
             com.fasterxml.jackson.databind.JsonNode fd = data.get("filingDetails");
-            for (String yearKey : new String[]{"currentYear", "previousYear"}) {
-                if (fd.has(yearKey) && fd.get(yearKey).has("filingStatus")) {
-                    com.fasterxml.jackson.databind.JsonNode fs = fd.get(yearKey).get("filingStatus");
-                    extractFilingEntries(fs, filingMap);
+            if (fd.isArray()) {
+                extractFilingEntries(fd, filingMap);
+            } else if (fd.isObject()) {
+                java.util.Iterator<Map.Entry<String, com.fasterxml.jackson.databind.JsonNode>> fields = fd.fields();
+                while (fields.hasNext()) {
+                    com.fasterxml.jackson.databind.JsonNode child = fields.next().getValue();
+                    if (child == null) continue;
+                    if (child.has("filingStatus")) {
+                        extractFilingEntries(child.get("filingStatus"), filingMap);
+                    } else if (child.has("filing_status")) {
+                        extractFilingEntries(child.get("filing_status"), filingMap);
+                    } else if (child.isArray() || child.isObject()) {
+                        extractFilingEntries(child, filingMap);
+                    }
                 }
             }
         }
         if (data.has("filing_status")) {
             extractFilingEntries(data.get("filing_status"), filingMap);
+        }
+        if (data.has("filingStatus")) {
+            extractFilingEntries(data.get("filingStatus"), filingMap);
         }
         return new java.util.ArrayList<>(filingMap.values());
     }
@@ -331,11 +344,11 @@ public class GstFetchService {
     }
 
     private void processFilingNode(com.fasterxml.jackson.databind.JsonNode node, Map<String, DeepvueGstDto.FilingEntry> map) {
-        String rtntype = getFirstJsonText(node, "rtntype", "returnType", "return_type");
-        String fy = getFirstJsonText(node, "finYear", "financialYear", "financial_year", "fy");
-        String taxp = getFirstJsonText(node, "period", "taxPeriod", "tax_period", "ret_prd");
-        String dof = getFirstJsonText(node, "filingDate", "dateOfFiling", "date_of_filing", "dof");
-        String status = getFirstJsonText(node, "status", "filing_status");
+        String rtntype = getFirstJsonText(node, "rtntype", "returnType", "return_type", "rtnType", "retType");
+        String fy = getFirstJsonText(node, "finYear", "financialYear", "financial_year", "fy", "fin_year", "year");
+        String taxp = getFirstJsonText(node, "period", "taxPeriod", "tax_period", "ret_prd", "taxPrd", "month");
+        String dof = getFirstJsonText(node, "filingDate", "dateOfFiling", "date_of_filing", "dof", "filing_date", "date_of_filling");
+        String status = getFirstJsonText(node, "status", "filing_status", "filingStatus");
 
         if (rtntype != null && taxp != null) {
             DeepvueGstDto.FilingEntry entry = new DeepvueGstDto.FilingEntry();
@@ -476,6 +489,9 @@ public class GstFetchService {
     private Integer parseMonthValue(String taxPeriod) {
         if (taxPeriod == null || taxPeriod.isBlank()) return null;
         String clean = taxPeriod.trim().toUpperCase(Locale.ENGLISH);
+        if (clean.matches("(0?[1-9]|1[0-2])")) {
+            return Integer.parseInt(clean);
+        }
         try {
             return Month.valueOf(clean).getValue();
         } catch (IllegalArgumentException ignored) {

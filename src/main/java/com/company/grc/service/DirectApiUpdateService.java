@@ -73,10 +73,12 @@ public class DirectApiUpdateService {
 
         GstDetailsEntity gstBefore = findGstEntity(cleanGstin).orElse(null);
 
-        // 1. GSTN & GST Returns (GSTR-1 and GSTR-3B): > 1 month since last successful update
+        // 1. GSTN & GST Returns (GSTR-1 and GSTR-3B): > 1 month since last successful update,
+        // or legacy API-synced vendor has delay counts > 0 with missing delayed month names
         LocalDateTime lastSuccessfulGst = ClientService.resolveSuccessfulGstSyncTimestamp(
                 gstBefore, gstBefore != null ? gstBefore.getGstStatus() : null);
-        boolean gstDue = isOlderThanCutoff(lastSuccessfulGst, now.minusMonths(GST_STALE_MONTHS));
+        boolean gstDue = isOlderThanCutoff(lastSuccessfulGst, now.minusMonths(GST_STALE_MONTHS))
+                || isMissingDelayedMonths(gstBefore);
 
         String gstOutcome;
         String gstMessage;
@@ -209,6 +211,20 @@ public class DirectApiUpdateService {
 
     static boolean isOlderThanCutoff(LocalDateTime lastSuccess, LocalDateTime cutoff) {
         return lastSuccess == null || lastSuccess.isBefore(cutoff);
+    }
+
+    static boolean isMissingDelayedMonths(GstDetailsEntity gst) {
+        if (gst == null) {
+            return false;
+        }
+        if ("Manual".equalsIgnoreCase(gst.getDataSource()) || "Manual".equalsIgnoreCase(gst.getSource())) {
+            return false;
+        }
+        boolean missingGstr1 = gst.getDelayCountGstr1() != null && gst.getDelayCountGstr1() > 0
+                && (gst.getDelayedMonthsGstr1() == null || gst.getDelayedMonthsGstr1().isBlank());
+        boolean missingGstr3b = gst.getDelayCountGstr3b() != null && gst.getDelayCountGstr3b() > 0
+                && (gst.getDelayedMonthsGstr3b() == null || gst.getDelayedMonthsGstr3b().isBlank());
+        return missingGstr1 || missingGstr3b;
     }
 
     private Optional<GstDetailsEntity> findGstEntity(String cleanGstin) {

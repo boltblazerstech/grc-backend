@@ -317,4 +317,50 @@ public class DirectApiUpdateServiceTest {
                 .andExpect(jsonPath("$.gstin").value(GSTIN))
                 .andExpect(jsonPath("$.status").value("up_to_date"));
     }
+
+    @Test
+    void whenApiSyncedVendorHasDelayCountWithoutDelayedMonths_treatsGstAsDueDespiteRecentTimestamp() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 5, 12, 0);
+        GstDetailsEntity gst = buildFreshGst(now.minusDays(5), now.minusDays(5));
+        gst.setDataSource("API");
+        gst.setSource("RPACPC");
+        gst.setDelayCountGstr1(1);
+        gst.setDelayedMonthsGstr1(null);
+        MsmeDetailsEntity msme = buildMsme(GSTIN, "NO", now.minusMonths(1));
+
+        when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
+        when(msmeDetailsRepository.findByGstinIgnoreCase(GSTIN)).thenReturn(Optional.of(msme));
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(PAN)).thenReturn(Optional.of(msme));
+        when(grcCalculationService.refreshFromApi(List.of(GSTIN), "Admin")).thenReturn(Map.of(GSTIN, "refreshed"));
+
+        ApiDto.DirectApiUpdateResponse response = directApiUpdateService.directUpdateVendor(GSTIN, "Admin", now);
+
+        assertEquals("updated", response.getStatus());
+        assertEquals("updated", response.getGstStatus());
+        assertEquals("skipped", response.getGstr7Status());
+        assertEquals("skipped", response.getMsmeStatus());
+        verify(grcCalculationService).refreshFromApi(List.of(GSTIN), "Admin");
+        verifyNoInteractions(gstr7Service, msmeService);
+    }
+
+    @Test
+    void whenManuallyEditedVendorHasDelayCountWithoutDelayedMonths_skipsGstWhenFresh() {
+        LocalDateTime now = LocalDateTime.of(2026, 12, 5, 12, 0);
+        GstDetailsEntity gst = buildFreshGst(now.minusDays(5), now.minusDays(5));
+        gst.setDataSource("Manual");
+        gst.setSource("Manual");
+        gst.setDelayCountGstr3b(1);
+        gst.setDelayedMonthsGstr3b(null);
+        MsmeDetailsEntity msme = buildMsme(GSTIN, "NO", now.minusMonths(1));
+
+        when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
+        when(msmeDetailsRepository.findByGstinIgnoreCase(GSTIN)).thenReturn(Optional.of(msme));
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(PAN)).thenReturn(Optional.of(msme));
+
+        ApiDto.DirectApiUpdateResponse response = directApiUpdateService.directUpdateVendor(GSTIN, "Admin", now);
+
+        assertEquals("up_to_date", response.getStatus());
+        assertEquals("skipped", response.getGstStatus());
+        verifyNoInteractions(grcCalculationService, gstr7Service, msmeService);
+    }
 }

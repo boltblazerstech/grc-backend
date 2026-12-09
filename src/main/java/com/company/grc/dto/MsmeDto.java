@@ -35,6 +35,10 @@ public class MsmeDto {
         private String udyamNumber;
         private String enterpriseName;
         private String enterpriseType; // Micro, Small, Medium
+        private String classificationYear;
+        private String lastYearEnterpriseType;
+        private String lastYearClassificationYear;
+        private String lastYearDataYear;
         private String organizationType;
         private String majorActivity; // Services, Manufacturing
         private String dateOfIncorporation;
