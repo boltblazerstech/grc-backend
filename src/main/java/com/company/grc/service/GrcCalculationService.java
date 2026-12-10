@@ -18,6 +18,7 @@ import com.company.grc.entity.HsnCategoryEntity;
 import com.company.grc.rule.GrcRuleEngine;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Lazy;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -48,6 +49,7 @@ public class GrcCalculationService {
     private final Gstr7ReviewRepository gstr7ReviewRepository;
     private final MsmeService msmeService;
     private final MsmeDetailsRepository msmeDetailsRepository;
+    private final Gstr7Service gstr7Service;
 
     @org.springframework.beans.factory.annotation.Value("${app.frontend.url:https://grc.scrapli.in}")
     private String frontendBaseUrl;
@@ -61,7 +63,6 @@ public class GrcCalculationService {
         return base + "/vendor-report/" + gstin.trim().toUpperCase();
     }
 
-    @Autowired
     public GrcCalculationService(GstFetchService gstFetchService,
             GrcRuleEngine ruleEngine,
             GrcScoreRepository grcScoreRepository,
@@ -73,6 +74,24 @@ public class GrcCalculationService {
             Gstr7ReviewRepository gstr7ReviewRepository,
             MsmeService msmeService,
             MsmeDetailsRepository msmeDetailsRepository) {
+        this(gstFetchService, ruleEngine, grcScoreRepository, gstDetailsRepository, config,
+                panHsnConfigRepository, hsnCategoryRepository, gstr7FilingDetailRepository,
+                gstr7ReviewRepository, msmeService, msmeDetailsRepository, null);
+    }
+
+    @Autowired
+    public GrcCalculationService(GstFetchService gstFetchService,
+            GrcRuleEngine ruleEngine,
+            GrcScoreRepository grcScoreRepository,
+            GstDetailsRepository gstDetailsRepository,
+            GrcScoreConfig config,
+            PanHsnConfigRepository panHsnConfigRepository,
+            HsnCategoryRepository hsnCategoryRepository,
+            Gstr7FilingDetailRepository gstr7FilingDetailRepository,
+            Gstr7ReviewRepository gstr7ReviewRepository,
+            MsmeService msmeService,
+            MsmeDetailsRepository msmeDetailsRepository,
+            @Lazy Gstr7Service gstr7Service) {
         this.gstFetchService = gstFetchService;
         this.ruleEngine = ruleEngine;
         this.grcScoreRepository = grcScoreRepository;
@@ -84,18 +103,17 @@ public class GrcCalculationService {
         this.gstr7ReviewRepository = gstr7ReviewRepository;
         this.msmeService = msmeService;
         this.msmeDetailsRepository = msmeDetailsRepository;
+        this.gstr7Service = gstr7Service;
     }
 
     /**
      * Main entry point: get or create a GRC score for a GSTIN.
      *
      * Flow:
-     * 1. If a GRC score already exists, return it immediately.
-     * 2. If not: call Deepvue API via GstFetchService.getGstDetails().
-     *    - API error → save score 15 (Error-Default).
-     *    - API success → calculate and save real score.
+     * 1. If a GRC score already exists, return it immediately (with DB-first MSME auto-fetch if missing).
+     * 2. If new/unscored: fetch GSTN details + GSTR-1/GSTR-3B, auto-fetch GSTR-7 if unchecked,
+     *    auto-fetch MSME status, and calculate/persist GRC score.
      */
-    @Transactional
     public ApiDto.GrcResponse calculateScore(String gstin) {
         String trimmedGstin = (gstin != null) ? gstin.trim().toUpperCase(java.util.Locale.ROOT) : null;
         gstFetchService.validateGstin(trimmedGstin);
@@ -123,11 +141,11 @@ public class GrcCalculationService {
             );
         }
 
-        // New or unscored GSTIN -> fetch GST company details + DB-first MSME auto-fetch if missing locally
+        // New or unscored GSTIN -> auto-populate GSTN/GSTR-1/GSTR-3B, GSTR-7, and MSME before scoring
         GstDetailsEntity details = gstFetchService.getGstDetails(trimmedGstin);
-        MsmeDto.MsmeDetailsResponse msmeResponse = fetchMsmeSafely(trimmedGstin);
 
         if (Boolean.TRUE.equals(details.getApiError())) {
+            MsmeDto.MsmeDetailsResponse msmeResponse = fetchMsmeSafely(trimmedGstin);
             GrcScoreEntity errorScore = GrcScoreEntity.builder()
                     .gstin(trimmedGstin)
                     .score(config.DUMMY_DEFAULT_SCORE)
@@ -145,6 +163,9 @@ public class GrcCalculationService {
             );
         }
 
+        fetchGstr7Safely(trimmedGstin);
+        MsmeDto.MsmeDetailsResponse msmeResponse = fetchMsmeSafely(trimmedGstin);
+
         recalculateStoredScore(trimmedGstin);
         GrcScoreEntity scoreEntity = grcScoreRepository.findById(trimmedGstin)
                 .orElseThrow(() -> new RuntimeException("Score not found after recalculation for: " + trimmedGstin));
@@ -160,24 +181,38 @@ public class GrcCalculationService {
         );
     }
 
-    @Transactional
     public ApiDto.GrcResponse forceCalculateScore(String gstin) {
         String trimmedGstin = (gstin != null) ? gstin.trim().toUpperCase(java.util.Locale.ROOT) : null;
-        gstFetchService.getGstDetails(trimmedGstin);
+        GstDetailsEntity details = gstFetchService.getGstDetails(trimmedGstin);
+        if (details != null && !Boolean.TRUE.equals(details.getApiError())) {
+            fetchGstr7Safely(trimmedGstin);
+        }
+        MsmeDto.MsmeDetailsResponse msmeResponse = fetchMsmeSafely(trimmedGstin);
         recalculateStoredScore(trimmedGstin);
 
         GrcScoreEntity scoreEntity = grcScoreRepository.findById(trimmedGstin)
                 .orElseThrow(() -> new RuntimeException("Score not found after recalculation for: " + trimmedGstin));
-        GstDetailsEntity details = gstDetailsRepository.findById(trimmedGstin).orElse(null);
+        GstDetailsEntity freshDetails = gstDetailsRepository.findById(trimmedGstin).orElse(details);
 
         return buildGrcResponse(
                 trimmedGstin,
                 scoreEntity.getScore(),
                 scoreEntity.getCalculatedAt(),
                 scoreEntity.getUpdatedBy(),
-                details,
-                fetchMsmeSafely(trimmedGstin)
+                freshDetails,
+                msmeResponse
         );
+    }
+
+    private void fetchGstr7Safely(String gstin) {
+        if (gstr7Service == null) {
+            return;
+        }
+        try {
+            gstr7Service.syncGstr7IfUnchecked(gstin, "ScrapDMS-Auto");
+        } catch (Exception ex) {
+            log.warn("GSTR-7 auto-sync skipped for GSTIN {} during calculation: {}", gstin, ex.getMessage());
+        }
     }
 
     private ApiDto.GrcResponse buildGrcResponse(String gstin,

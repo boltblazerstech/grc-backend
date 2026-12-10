@@ -472,6 +472,11 @@ public class MsmeService {
     private MsmeDto.MsmeDetailsResponse mapToResponse(MsmeDetailsEntity entity, String source, boolean fromDb,
                                                       long quotaRemaining, String message) {
         ParsedMsmePayload rawExtra = parseRawPayloadQuietly(entity.getRawResponseJson());
+        String resolvedEnterpriseType = firstNonBlank(entity.getEnterpriseType(), rawExtra.enterpriseType());
+        List<String> classificationHistory = (rawExtra.classificationHistory() != null && !rawExtra.classificationHistory().isEmpty())
+                ? rawExtra.classificationHistory()
+                : (hasText(resolvedEnterpriseType) ? List.of(resolvedEnterpriseType) : List.of());
+        List<String> nicCodes = rawExtra.nicActivityCodes() != null ? rawExtra.nicActivityCodes() : List.of();
 
         return MsmeDto.MsmeDetailsResponse.builder()
                 .gstin(entity.getGstin())
@@ -479,11 +484,13 @@ public class MsmeService {
                 .msmeStatus(entity.getMsmeStatus())
                 .udyamNumber(firstNonBlank(entity.getUdyamNumber(), rawExtra.udyamNumber()))
                 .enterpriseName(firstNonBlank(entity.getEnterpriseName(), rawExtra.enterpriseName()))
-                .enterpriseType(firstNonBlank(entity.getEnterpriseType(), rawExtra.enterpriseType()))
+                .enterpriseType(resolvedEnterpriseType)
                 .classificationYear(rawExtra.classificationYear())
                 .lastYearEnterpriseType(rawExtra.lastYearEnterpriseType())
                 .lastYearClassificationYear(rawExtra.lastYearClassificationYear())
                 .lastYearDataYear(rawExtra.lastYearDataYear())
+                .enterpriseClassificationHistory(classificationHistory)
+                .nicBusinessActivityCodes(nicCodes)
                 .organizationType(firstNonBlank(entity.getOrganizationType(), rawExtra.organizationType()))
                 .majorActivity(firstNonBlank(entity.getMajorActivity(), rawExtra.majorActivity()))
                 .dateOfIncorporation(firstNonBlank(entity.getDateOfIncorporation(), rawExtra.dateOfIncorporation()))
@@ -500,9 +507,41 @@ public class MsmeService {
                 .lastFetchedAt(entity.getLastFetchedAt())
                 .source(source)
                 .fromDatabase(fromDb)
+                .hasCertificatePdf(hasText(rawExtra.pdfBase64()))
                 .dailyAutoQuotaRemaining(quotaRemaining)
                 .message(message)
                 .build();
+    }
+
+    /**
+     * Reads the stored RPACPC Udyam Certificate PDF bytes for a vendor GSTIN strictly from the local database
+     * (zero external API cost).
+     */
+    @Transactional(readOnly = true)
+    public Optional<byte[]> getCertificatePdfBytes(String gstin) {
+        String cleanGstin = normalizeAndValidateGstin(gstin);
+        String cleanPan = cleanGstin.substring(2, 12);
+        Optional<MsmeDetailsEntity> existingOpt = findInDatabase(cleanGstin, cleanPan);
+        if (existingOpt.isEmpty()) {
+            return Optional.empty();
+        }
+        ParsedMsmePayload rawExtra = parseRawPayloadQuietly(existingOpt.get().getRawResponseJson());
+        if (!hasText(rawExtra.pdfBase64())) {
+            return Optional.empty();
+        }
+        try {
+            String cleaned = rawExtra.pdfBase64().trim();
+            int commaIdx = cleaned.indexOf("base64,");
+            if (commaIdx >= 0) {
+                cleaned = cleaned.substring(commaIdx + "base64,".length());
+            }
+            cleaned = cleaned.replaceAll("\\s+", "");
+            byte[] decoded = java.util.Base64.getDecoder().decode(cleaned);
+            return decoded.length > 0 ? Optional.of(decoded) : Optional.empty();
+        } catch (IllegalArgumentException ex) {
+            log.warn("Stored MSME PDF base64 was invalid for GSTIN {}: {}", cleanGstin, ex.getMessage());
+            return Optional.empty();
+        }
     }
 
     private ParsedMsmePayload parseRawPayloadQuietly(String rawJson) {
@@ -553,6 +592,7 @@ public class MsmeService {
                 typeHistory.currentType(),
                 extractText(candidates, "enterprise_type", "enterpriseType",
                         "enterprise_category", "enterpriseCategory", "type_of_enterprise", "typeOfEnterprise", "classification"));
+        List<String> nicActivityCodes = extractNicBusinessActivityCodes(candidates);
         String organizationType = extractText(candidates, "organisation_type", "organization_type",
                 "organisationType", "organizationType", "type_of_organisation", "typeOfOrganisation",
                 "type_of_organization", "typeOfOrganization", "entity_type", "entityType");
@@ -575,6 +615,7 @@ public class MsmeService {
         String pincode = extractText(addressAndCandidates, "pincode", "pin_code", "pinCode", "pin", "postal_code");
         String mobile = extractText(addressAndCandidates, "mobile", "mobile_no", "mobileNo", "mobile_number", "mobileNumber", "phone", "masked_mobile");
         String email = extractText(addressAndCandidates, "email", "email_id", "emailId", "email_address", "emailAddress", "masked_email");
+        String pdfBase64 = extractText(candidates, "pdf", "certificate_pdf", "certificatePdf", "udyam_pdf", "udyamPdf");
 
         boolean hasRecord = hasText(udyamNumber) || hasText(enterpriseName);
         boolean msmeStatusIndicatesNo = "no".equals(msmeStatusLower) || "n".equals(msmeStatusLower)
@@ -605,9 +646,11 @@ public class MsmeService {
                 typeHistory.lastYearType(),
                 typeHistory.lastYearClassificationYear(),
                 typeHistory.lastYearDataYear(),
+                typeHistory.historyLabels(),
+                nicActivityCodes,
                 organizationType, majorActivity,
                 dateOfIncorporation, dateOfCommencement, dateOfUdyamRegistration,
-                socialCategory, dic, msmeDi, state, district, pincode, mobile, email
+                socialCategory, dic, msmeDi, state, district, pincode, mobile, email, pdfBase64
         );
     }
 
@@ -747,18 +790,117 @@ public class MsmeService {
                     if (!entries.isEmpty()) {
                         EnterpriseTypeEntry latest = entries.get(0);
                         EnterpriseTypeEntry lastYear = findPreviousYearEntry(entries, latest);
+                        List<String> historyLabels = buildClassificationHistoryLabels(entries);
                         return new EnterpriseTypeHistory(
                                 latest.enterpriseType(),
                                 firstNonBlank(latest.classificationYear(), latest.dataYear()),
                                 lastYear != null ? lastYear.enterpriseType() : null,
                                 lastYear != null ? lastYear.classificationYear() : null,
-                                lastYear != null ? lastYear.dataYear() : null
+                                lastYear != null ? lastYear.dataYear() : null,
+                                historyLabels
                         );
                     }
                 }
             }
         }
         return EnterpriseTypeHistory.empty();
+    }
+
+    /**
+     * Builds up to 6 newest classification entries (current + previous 5 years), deduplicating repeated years.
+     */
+    private List<String> buildClassificationHistoryLabels(List<EnterpriseTypeEntry> sortedEntries) {
+        List<String> result = new ArrayList<>();
+        java.util.Set<Integer> seenYears = new java.util.HashSet<>();
+        java.util.Set<String> seenLabels = new java.util.HashSet<>();
+
+        for (EnterpriseTypeEntry entry : sortedEntries) {
+            if (entry.distinguishingYear() > 0 && !seenYears.add(entry.distinguishingYear())) {
+                continue;
+            }
+            String yrLabel = hasText(entry.classificationYear())
+                    ? entry.classificationYear()
+                    : (hasText(entry.dataYear()) ? "Data " + entry.dataYear() : null);
+            String formatted = yrLabel != null ? (yrLabel + ": " + entry.enterpriseType()) : entry.enterpriseType();
+            if (!seenLabels.add(formatted.toLowerCase(Locale.ROOT))) {
+                continue;
+            }
+            result.add(formatted);
+            if (result.size() >= 6) {
+                break;
+            }
+        }
+        return result;
+    }
+
+    private List<String> extractNicBusinessActivityCodes(List<JsonNode> candidates) {
+        String[] nicKeys = {
+                "national_industry_classification_code", "nationalIndustryClassificationCode",
+                "nic_codes", "nicCodes", "nic_code", "nicCode"
+        };
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        for (JsonNode node : candidates) {
+            if (node == null || !node.isObject()) {
+                continue;
+            }
+            for (String key : nicKeys) {
+                JsonNode field = node.get(key);
+                if (field == null || field.isNull() || field.isMissingNode()) {
+                    continue;
+                }
+                if (field.isArray()) {
+                    for (JsonNode el : field) {
+                        String formatted = formatNicEntry(el);
+                        if (hasText(formatted)) {
+                            seen.add(formatted);
+                        }
+                    }
+                } else {
+                    String formatted = formatNicEntry(field);
+                    if (hasText(formatted)) {
+                        seen.add(formatted);
+                    }
+                }
+                if (!seen.isEmpty()) {
+                    return new ArrayList<>(seen);
+                }
+            }
+        }
+        return List.of();
+    }
+
+    private String formatNicEntry(JsonNode el) {
+        if (el == null || el.isNull() || el.isMissingNode()) {
+            return null;
+        }
+        if (el.isValueNode()) {
+            String raw = el.asText().trim();
+            return (!raw.isEmpty() && !"null".equalsIgnoreCase(raw)) ? raw : null;
+        }
+        if (!el.isObject()) {
+            return null;
+        }
+        String nic5 = readElementText(el, "nic_5_digit", "nic5Digit", "nic_5", "nic5", "code");
+        String nic4 = readElementText(el, "nic_4_digit", "nic4Digit", "nic_4", "nic4");
+        String nic2 = readElementText(el, "nic_2_digit", "nic2Digit", "nic_2", "nic2");
+        String activity = readElementText(el, "activity", "major_activity", "majorActivity", "description");
+
+        List<String> parts = new ArrayList<>();
+        if (hasText(nic5)) parts.add("5-digit: " + nic5);
+        if (hasText(nic4)) parts.add("4-digit: " + nic4);
+        if (hasText(nic2)) parts.add("2-digit: " + nic2);
+        if (parts.isEmpty()) {
+            String fallback = readElementText(el, "nic", "value", "name");
+            if (hasText(fallback)) parts.add(fallback);
+        }
+        if (parts.isEmpty() && !hasText(activity)) {
+            return null;
+        }
+        String joined = String.join(" | ", parts);
+        if (hasText(activity)) {
+            return joined.isEmpty() ? activity : joined + " (" + activity + ")";
+        }
+        return joined;
     }
 
     private EnterpriseTypeEntry findPreviousYearEntry(List<EnterpriseTypeEntry> sortedEntries, EnterpriseTypeEntry latest) {
@@ -934,10 +1076,11 @@ public class MsmeService {
             String currentClassificationYear,
             String lastYearType,
             String lastYearClassificationYear,
-            String lastYearDataYear
+            String lastYearDataYear,
+            List<String> historyLabels
     ) {
         static EnterpriseTypeHistory empty() {
-            return new EnterpriseTypeHistory(null, null, null, null, null);
+            return new EnterpriseTypeHistory(null, null, null, null, null, List.of());
         }
     }
 
@@ -953,6 +1096,8 @@ public class MsmeService {
             String lastYearEnterpriseType,
             String lastYearClassificationYear,
             String lastYearDataYear,
+            List<String> classificationHistory,
+            List<String> nicActivityCodes,
             String organizationType,
             String majorActivity,
             String dateOfIncorporation,
@@ -965,19 +1110,22 @@ public class MsmeService {
             String district,
             String pincode,
             String mobile,
-            String email
+            String email,
+            String pdfBase64
     ) {
         static ParsedMsmePayload error(int httpStatus, String message) {
             return new ParsedMsmePayload(
                     true, httpStatus, message, "DATA_UNAVAILABLE",
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+                    null, null, null, null, null, null, null, List.of(), List.of(),
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null
             );
         }
 
         static ParsedMsmePayload empty() {
             return new ParsedMsmePayload(
                     false, 200, null, null,
-                    null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null
+                    null, null, null, null, null, null, null, List.of(), List.of(),
+                    null, null, null, null, null, null, null, null, null, null, null, null, null, null
             );
         }
     }

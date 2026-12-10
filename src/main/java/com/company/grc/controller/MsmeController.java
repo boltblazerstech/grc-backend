@@ -3,11 +3,15 @@ package com.company.grc.controller;
 import com.company.grc.dto.MsmeDto;
 import com.company.grc.service.MsmeService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.ContentDisposition;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.Map;
+import java.util.Optional;
 
 @RestController
 @RequestMapping("/api/v1/msme")
@@ -90,6 +94,27 @@ public class MsmeController {
 
         MsmeDto.MsmeDetailsResponse response = msmeService.getMsmeDetails(gstin, manual, forceRefresh);
         return toHttpResponse(response);
+    }
+
+    /**
+     * Streams the stored MSME / Udyam Certificate PDF directly from the database (zero external API calls).
+     */
+    @GetMapping("/{gstin}/certificate-pdf")
+    public ResponseEntity<?> getCertificatePdf(@PathVariable String gstin) {
+        Optional<byte[]> pdfOpt = msmeService.getCertificatePdfBytes(gstin);
+        if (pdfOpt.isEmpty()) {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of(
+                    "error", "Not Found",
+                    "message", "MSME Udyam PDF is not available in stored records."
+            ));
+        }
+        String cleanGstin = gstin.trim().toUpperCase();
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_PDF);
+        headers.setContentDisposition(ContentDisposition.attachment()
+                .filename("MSME-Certificate-" + cleanGstin + ".pdf")
+                .build());
+        return ResponseEntity.ok().headers(headers).body(pdfOpt.get());
     }
 
     /**

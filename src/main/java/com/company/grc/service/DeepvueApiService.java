@@ -1,8 +1,10 @@
 package com.company.grc.service;
 
 import com.company.grc.dto.DeepvueGstDto;
+import com.company.grc.entity.ExternalApiHitLogEntity;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
@@ -34,6 +36,7 @@ public class DeepvueApiService {
 
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper;
+    private final ExternalApiHitLogService apiHitLogService;
 
     private String cachedToken;
     private LocalDateTime tokenExpiresAt;
@@ -41,8 +44,17 @@ public class DeepvueApiService {
     public DeepvueApiService(
             @Qualifier("externalApiRestTemplate") RestTemplate restTemplate,
             ObjectMapper objectMapper) {
+        this(restTemplate, objectMapper, null);
+    }
+
+    @Autowired
+    public DeepvueApiService(
+            @Qualifier("externalApiRestTemplate") RestTemplate restTemplate,
+            ObjectMapper objectMapper,
+            @Autowired(required = false) ExternalApiHitLogService apiHitLogService) {
         this.restTemplate = restTemplate;
         this.objectMapper = objectMapper;
+        this.apiHitLogService = apiHitLogService;
     }
 
     public synchronized String getToken() {
@@ -95,30 +107,59 @@ public class DeepvueApiService {
         headers.set(HttpHeaders.USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
 
         HttpEntity<Void> request = new HttpEntity<>(headers);
-        ResponseEntity<String> response;
-        try {
-            response = restTemplate.exchange(GSTIN_URL + gstin, HttpMethod.GET, request, String.class);
-        } catch (Exception e) {
-            throw new DeepvueApiException("HTTP error calling Deepvue GSTIN API for " + gstin + ": " + e.getMessage());
-        }
-
-        if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
-            throw new DeepvueApiException("Deepvue API returned HTTP " + response.getStatusCode() + " for GSTIN: " + gstin);
-        }
+        long startNanos = System.nanoTime();
+        Integer httpStatus = null;
+        boolean success = false;
+        String errorMessage = null;
 
         try {
-            DeepvueGstDto.ApiResponse apiResponse = objectMapper.readValue(response.getBody(), DeepvueGstDto.ApiResponse.class);
-            if (!"SUCCESS".equalsIgnoreCase(apiResponse.getSubCode())) {
-                throw new DeepvueApiException("Deepvue API error for " + gstin + ": " + apiResponse.getMessage());
+            ResponseEntity<String> response;
+            try {
+                response = restTemplate.exchange(GSTIN_URL + gstin, HttpMethod.GET, request, String.class);
+                httpStatus = response.getStatusCode().value();
+            } catch (Exception e) {
+                errorMessage = e.getMessage();
+                throw new DeepvueApiException("HTTP error calling Deepvue GSTIN API for " + gstin + ": " + e.getMessage());
             }
-            if (apiResponse.getData() == null) {
-                throw new DeepvueApiException("Deepvue API returned null data for GSTIN: " + gstin);
+
+            if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                errorMessage = "HTTP " + response.getStatusCode();
+                throw new DeepvueApiException("Deepvue API returned HTTP " + response.getStatusCode() + " for GSTIN: " + gstin);
             }
-            return apiResponse.getData();
-        } catch (DeepvueApiException e) {
-            throw e;
-        } catch (Exception e) {
-            throw new DeepvueApiException("Failed to parse Deepvue API response for " + gstin + ": " + e.getMessage());
+
+            try {
+                DeepvueGstDto.ApiResponse apiResponse = objectMapper.readValue(response.getBody(), DeepvueGstDto.ApiResponse.class);
+                if (!"SUCCESS".equalsIgnoreCase(apiResponse.getSubCode())) {
+                    errorMessage = apiResponse.getMessage();
+                    throw new DeepvueApiException("Deepvue API error for " + gstin + ": " + apiResponse.getMessage());
+                }
+                if (apiResponse.getData() == null) {
+                    errorMessage = "Null data returned";
+                    throw new DeepvueApiException("Deepvue API returned null data for GSTIN: " + gstin);
+                }
+                success = true;
+                return apiResponse.getData();
+            } catch (DeepvueApiException e) {
+                if (errorMessage == null) errorMessage = e.getMessage();
+                throw e;
+            } catch (Exception e) {
+                errorMessage = e.getMessage();
+                throw new DeepvueApiException("Failed to parse Deepvue API response for " + gstin + ": " + e.getMessage());
+            }
+        } finally {
+            if (apiHitLogService != null) {
+                long latencyMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+                apiHitLogService.recordHit(
+                        ExternalApiHitLogEntity.TYPE_GST_TO_COMPANY,
+                        ExternalApiHitLogEntity.PROVIDER_DEEPVUE,
+                        "/v1/verification/gstin-advanced",
+                        gstin,
+                        httpStatus,
+                        success,
+                        latencyMs,
+                        errorMessage
+                );
+            }
         }
     }
 

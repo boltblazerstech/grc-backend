@@ -128,14 +128,38 @@ public class Gstr7Service {
     }
 
     /**
-     * Manually refreshes GSTR-7 compliance for a vendor GSTIN:
-     * 1. If a valid GSTR-7 TDS GSTIN (gstdNo) is already saved on the vendor, skips RPACPC bv012 (PAN -> GSTINs)
-     *    and directly queries RPACPC bv010 for the latest filing status.
-     * 2. Otherwise extracts PAN and calls RPACPC bv012 (PAN -> GSTINs) to find any GSTIN whose 14th character is 'D'.
-     * 3. If none exists: clears GSTR-7 data, marks status NA / tdsApplicable=false, skips bv010.
-     * 4. If resolved: persists gstdNo & tdsApplicable=true, fetches bv010 filings, saves history, and recalculates GRC score.
+     * Automatically syncs GSTR-7 details for a newly arrived vendor if GSTR-7 has not been checked yet.
+     * Reuses PAN-level applicability when a sibling GSTIN was already confirmed non-TDS to avoid extra API calls.
      */
-    public ApiDto.GstAppDetailsResponse refreshGstr7FromApi(String gstin, String updatedBy) {
+    public void syncGstr7IfUnchecked(String gstin, String updatedBy) {
+        if (gstin == null || gstin.trim().isBlank()) {
+            return;
+        }
+        String cleanGstin = gstin.trim().toUpperCase(Locale.ENGLISH);
+        GstDetailsEntity details = gstDetailsRepository.findById(cleanGstin)
+                .or(() -> gstDetailsRepository.findByGstinNormalized(cleanGstin))
+                .orElse(null);
+        if (details == null || details.getGstr7LastUpdated() != null) {
+            return;
+        }
+
+        String existingGstd = normalizeValidGstdNo(details.getGstdNo());
+        String pan = resolvePan(details, cleanGstin);
+        if (existingGstd == null && pan != null) {
+            Optional<PanHsnConfigEntity> panCfg = panHsnConfigRepository.findById(pan);
+            if (panCfg.isPresent() && Boolean.FALSE.equals(panCfg.get().getIsApplicable())) {
+                gstr7FilingService.clearFilingDetailsAndMarkNa(cleanGstin, null);
+                return;
+            }
+        }
+
+        syncGstr7DataOnly(cleanGstin, updatedBy);
+    }
+
+    /**
+     * Fetches and persists GSTR-7 registration and monthly filings without triggering score recalculation.
+     */
+    public void syncGstr7DataOnly(String gstin, String updatedBy) {
         if (gstin == null || gstin.trim().isBlank()) {
             throw new IllegalArgumentException("GSTIN cannot be empty.");
         }
@@ -165,7 +189,7 @@ public class Gstr7Service {
 
         if (existingGstd != null) {
             tdsGstin = existingGstd;
-            log.info("[GSTR7 Manual Refresh] Reusing stored GSTR-7 number {} for vendor {} — skipping bv012 PAN-to-GST call and calling bv010 directly",
+            log.info("[GSTR7 Sync] Reusing stored GSTR-7 number {} for vendor {} — skipping bv012 PAN-to-GST call and calling bv010 directly",
                     tdsGstin, cleanGstin);
             if (!tdsGstin.equals(details.getGstdNo())) {
                 details.setGstdNo(tdsGstin);
@@ -175,21 +199,20 @@ public class Gstr7Service {
                 setTdsApplicability(pan, true, actor);
             }
         } else {
-            log.info("[GSTR7 Manual Refresh] Calling RPACPC bv012 for PAN {} (vendor GSTIN {})", pan, cleanGstin);
+            log.info("[GSTR7 Sync] Calling RPACPC bv012 for PAN {} (vendor GSTIN {})", pan, cleanGstin);
             JsonNode panResponse = rpacpcApiService.fetchGstinsByPan(pan);
             ensureRpacpcSuccess(panResponse, "bv012", pan);
 
             Optional<String> discoveredTdsGstin = findTdsGstinFromBv012(panResponse);
             if (discoveredTdsGstin.isEmpty()) {
-                log.info("[GSTR7 Manual Refresh] No 'D' TDS GSTIN found for PAN {} -> marking NA", pan);
+                log.info("[GSTR7 Sync] No 'D' TDS GSTIN found for PAN {} -> marking NA", pan);
                 setTdsApplicability(pan, false, actor);
                 gstr7FilingService.clearFilingDetailsAndMarkNa(cleanGstin, null);
-                grcCalculationService.recalculateStoredScore(cleanGstin, actor);
-                return grcCalculationService.getDetailsWithScore(cleanGstin);
+                return;
             }
 
             tdsGstin = discoveredTdsGstin.get();
-            log.info("[GSTR7 Manual Refresh] Found TDS GSTIN {} for PAN {} -> calling bv010", tdsGstin, pan);
+            log.info("[GSTR7 Sync] Found TDS GSTIN {} for PAN {} -> calling bv010", tdsGstin, pan);
             setTdsApplicability(pan, true, actor);
 
             // Save discovered gstdNo before calling bv010 so GSTR 7 number is retained even if bv010 fails
@@ -206,7 +229,20 @@ public class Gstr7Service {
         } else {
             gstr7FilingService.saveFilingDetails(cleanGstin, gstr7Records);
         }
+    }
 
+    /**
+     * Manually refreshes GSTR-7 compliance for a vendor GSTIN:
+     * 1. If a valid GSTR-7 TDS GSTIN (gstdNo) is already saved on the vendor, skips RPACPC bv012 (PAN -> GSTINs)
+     *    and directly queries RPACPC bv010 for the latest filing status.
+     * 2. Otherwise extracts PAN and calls RPACPC bv012 (PAN -> GSTINs) to find any GSTIN whose 14th character is 'D'.
+     * 3. If none exists: clears GSTR-7 data, marks status NA / tdsApplicable=false, skips bv010.
+     * 4. If resolved: persists gstdNo & tdsApplicable=true, fetches bv010 filings, saves history, and recalculates GRC score.
+     */
+    public ApiDto.GstAppDetailsResponse refreshGstr7FromApi(String gstin, String updatedBy) {
+        String cleanGstin = gstin != null ? gstin.trim().toUpperCase(Locale.ENGLISH) : null;
+        String actor = (updatedBy != null && !updatedBy.isBlank()) ? updatedBy.trim() : null;
+        syncGstr7DataOnly(cleanGstin, actor);
         grcCalculationService.recalculateStoredScore(cleanGstin, actor);
         return grcCalculationService.getDetailsWithScore(cleanGstin);
     }

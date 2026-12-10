@@ -28,10 +28,10 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 /**
- * Unit tests verifying Direct API Update staleness & monthly/annual cycle rules:
- * - GSTN / GSTR-1 (10th) & GSTR-3B (21st): triggered only if last successful update > 1 month ago & on/after 21st
- * - GSTR-7 (11th): triggered only if last successful update > 1 month ago & on/after 11th
- * - MSME Status (1st April): triggered only if last successful update > 6 months ago & after next 1st April cycle
+ * Unit tests verifying Direct API Update cycle-date unlock rules measured from last successful update:
+ * - GSTN / GSTR-1 (10th) & GSTR-3B (21st): locked until the next 21st after last successful update
+ * - GSTR-7 (11th): locked until the next 11th after last successful update
+ * - MSME Status (1st April): locked until the next 1st April after last successful update
  */
 public class DirectApiUpdateServiceTest {
 
@@ -121,10 +121,10 @@ public class DirectApiUpdateServiceTest {
     }
 
     @Test
-    void whenTimestampsAreExactlyAtCutoffs_skipsAllExternalApis() {
+    void whenTimestampsAreAtCurrentCycleStarts_skipsAllExternalApisUntilNextThreshold() {
         LocalDateTime now = LocalDateTime.of(2026, 12, 22, 12, 0);
-        GstDetailsEntity gst = buildFreshGst(now.minusMonths(1), now.minusMonths(1));
-        MsmeDetailsEntity msme = buildMsme(GSTIN, "NO", now.minusMonths(6));
+        GstDetailsEntity gst = buildFreshGst(LocalDateTime.of(2026, 12, 21, 9, 0), LocalDateTime.of(2026, 12, 11, 9, 0));
+        MsmeDetailsEntity msme = buildMsme(GSTIN, "NO", LocalDateTime.of(2026, 6, 22, 9, 0));
 
         when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
         when(msmeDetailsRepository.findByGstinIgnoreCase(GSTIN)).thenReturn(Optional.of(msme));
@@ -134,8 +134,11 @@ public class DirectApiUpdateServiceTest {
 
         assertEquals("up_to_date", response.getStatus());
         assertEquals("skipped", response.getGstStatus());
+        assertTrue(response.getGstMessage().contains("21 Jan 2027"));
         assertEquals("skipped", response.getGstr7Status());
+        assertTrue(response.getGstr7Message().contains("11 Jan 2027"));
         assertEquals("skipped", response.getMsmeStatus());
+        assertTrue(response.getMsmeMessage().contains("01 Apr 2027"));
         verifyNoInteractions(grcCalculationService, gstr7Service, msmeService);
     }
 
@@ -321,7 +324,7 @@ public class DirectApiUpdateServiceTest {
     @Test
     void whenApiSyncedVendorHasDelayCountWithoutDelayedMonths_treatsGstAsDueAfterCycleDay() {
         LocalDateTime now = LocalDateTime.of(2026, 12, 22, 12, 0);
-        GstDetailsEntity gst = buildFreshGst(now.minusDays(5), now.minusDays(5));
+        GstDetailsEntity gst = buildFreshGst(LocalDateTime.of(2026, 12, 10, 10, 0), LocalDateTime.of(2026, 12, 15, 10, 0));
         gst.setDataSource("API");
         gst.setSource("RPACPC");
         gst.setDelayCountGstr1(1);
@@ -346,7 +349,7 @@ public class DirectApiUpdateServiceTest {
     @Test
     void whenManuallyEditedVendorHasDelayCountWithoutDelayedMonths_skipsGstWhenFresh() {
         LocalDateTime now = LocalDateTime.of(2026, 12, 22, 12, 0);
-        GstDetailsEntity gst = buildFreshGst(now.minusDays(5), now.minusDays(5));
+        GstDetailsEntity gst = buildFreshGst(LocalDateTime.of(2026, 12, 21, 10, 0), LocalDateTime.of(2026, 12, 15, 10, 0));
         gst.setDataSource("Manual");
         gst.setSource("Manual");
         gst.setDelayCountGstr3b(1);
@@ -365,9 +368,9 @@ public class DirectApiUpdateServiceTest {
     }
 
     @Test
-    void whenBeforeMonthlyCycleDays_holdsStaleGstGstr7AndMsmeUntilCycleDates() {
+    void whenBeforeMonthlyCycleDays_holdsGstGstr7AndMsmeUntilNextThresholdDates() {
         LocalDateTime dec9 = LocalDateTime.of(2026, 12, 9, 12, 0);
-        GstDetailsEntity gst = buildFreshGst(LocalDateTime.of(2026, 10, 1, 10, 0), LocalDateTime.of(2026, 10, 1, 10, 0));
+        GstDetailsEntity gst = buildFreshGst(LocalDateTime.of(2026, 12, 5, 10, 0), LocalDateTime.of(2026, 12, 5, 10, 0));
         MsmeDetailsEntity msme = buildMsme(GSTIN, "VERIFIED", LocalDateTime.of(2026, 5, 15, 10, 0));
 
         when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
@@ -397,5 +400,78 @@ public class DirectApiUpdateServiceTest {
         assertEquals("skipped", respDec15.getMsmeStatus());
         verify(gstr7Service).refreshGstr7FromApi(GSTIN, "Admin");
         verifyNoInteractions(grcCalculationService, msmeService);
+    }
+
+    @Test
+    void whenUpdatedJustBeforeCycleDay_locksUntilCycleDayThenUnlocksOn21stAnd11th() {
+        GstDetailsEntity gst = buildFreshGst(
+                LocalDateTime.of(2026, 12, 20, 16, 0),
+                LocalDateTime.of(2026, 12, 10, 16, 0)
+        );
+        MsmeDetailsEntity msme = buildMsme(GSTIN, "VERIFIED", LocalDateTime.of(2026, 12, 10, 16, 0));
+
+        when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
+        when(msmeDetailsRepository.findByGstinIgnoreCase(GSTIN)).thenReturn(Optional.of(msme));
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(PAN)).thenReturn(Optional.of(msme));
+
+        // 10 Dec (GSTR-7 updated on 10th) -> GSTR-7 locked until 11 Dec; on 11 Dec it unlocks!
+        ApiDto.DirectApiUpdateResponse respDec10 = directApiUpdateService.directUpdateVendor(
+                GSTIN, "Admin", LocalDateTime.of(2026, 12, 10, 22, 0));
+        assertEquals("skipped", respDec10.getGstr7Status());
+        assertTrue(respDec10.getGstr7Message().contains("11 Dec 2026"));
+
+        when(gstr7Service.refreshGstr7FromApi(GSTIN, "Admin")).thenReturn(ApiDto.GstAppDetailsResponse.builder().gstin(GSTIN).build());
+        ApiDto.DirectApiUpdateResponse respDec11 = directApiUpdateService.directUpdateVendor(
+                GSTIN, "Admin", LocalDateTime.of(2026, 12, 11, 9, 0));
+        assertEquals("updated", respDec11.getGstr7Status());
+        assertEquals("skipped", respDec11.getGstStatus());
+        assertTrue(respDec11.getGstMessage().contains("21 Dec 2026"));
+
+        // GSTR-7 already updated on 11th -> locked on 20th & 21st until 11 Jan 2027; GST updated 20th -> locked on 20th, unlocks on 21st!
+        gst.setGstr7LastUpdated(LocalDateTime.of(2026, 12, 11, 9, 0));
+        ApiDto.DirectApiUpdateResponse respDec20 = directApiUpdateService.directUpdateVendor(
+                GSTIN, "Admin", LocalDateTime.of(2026, 12, 20, 23, 0));
+        assertEquals("skipped", respDec20.getGstStatus());
+        assertTrue(respDec20.getGstMessage().contains("21 Dec 2026"));
+        assertEquals("skipped", respDec20.getGstr7Status());
+        assertTrue(respDec20.getGstr7Message().contains("11 Jan 2027"));
+
+        when(grcCalculationService.refreshFromApi(List.of(GSTIN), "Admin")).thenReturn(Map.of(GSTIN, "refreshed"));
+        ApiDto.DirectApiUpdateResponse respDec21 = directApiUpdateService.directUpdateVendor(
+                GSTIN, "Admin", LocalDateTime.of(2026, 12, 21, 9, 0));
+        assertEquals("updated", respDec21.getGstStatus());
+        assertEquals("skipped", respDec21.getGstr7Status());
+        assertEquals("skipped", respDec21.getMsmeStatus());
+        verify(grcCalculationService).refreshFromApi(List.of(GSTIN), "Admin");
+    }
+
+    @Test
+    void whenMsmeUpdatedInCurrentFy_locksUntilNextApril1AndUnlocksOnApril1() {
+        GstDetailsEntity gst = buildFreshGst(LocalDateTime.of(2027, 3, 25, 10, 0), LocalDateTime.of(2027, 3, 25, 10, 0));
+        MsmeDetailsEntity msme = buildMsme(GSTIN, "VERIFIED", LocalDateTime.of(2026, 12, 5, 10, 0));
+
+        when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
+        when(msmeDetailsRepository.findByGstinIgnoreCase(GSTIN)).thenReturn(Optional.of(msme));
+        when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(PAN)).thenReturn(Optional.of(msme));
+
+        // 31 Mar 2027: still locked under annual 1st April rule
+        LocalDateTime mar31 = LocalDateTime.of(2027, 3, 31, 23, 59);
+        ApiDto.DirectApiUpdateResponse respMar31 = directApiUpdateService.directUpdateVendor(GSTIN, "Admin", mar31);
+        assertEquals("up_to_date", respMar31.getStatus());
+        assertEquals("skipped", respMar31.getMsmeStatus());
+        assertTrue(respMar31.getMsmeMessage().contains("01 Apr 2027"));
+        verifyNoInteractions(msmeService);
+
+        // 01 Apr 2027: annual reset unlocks MSME refresh immediately regardless of < 6 months age
+        LocalDateTime apr1 = LocalDateTime.of(2027, 4, 1, 9, 0);
+        when(msmeService.getMsmeDetails(GSTIN, true, true)).thenReturn(
+                MsmeDto.MsmeDetailsResponse.builder().gstin(GSTIN).msmeStatus("VERIFIED").source("RPACPC_BV008").build());
+
+        ApiDto.DirectApiUpdateResponse respApr1 = directApiUpdateService.directUpdateVendor(GSTIN, "Admin", apr1);
+        assertEquals("updated", respApr1.getStatus());
+        assertEquals("skipped", respApr1.getGstStatus());
+        assertEquals("skipped", respApr1.getGstr7Status());
+        assertEquals("updated", respApr1.getMsmeStatus());
+        verify(msmeService).getMsmeDetails(GSTIN, true, true);
     }
 }

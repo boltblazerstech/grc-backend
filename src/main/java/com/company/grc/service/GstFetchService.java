@@ -97,6 +97,10 @@ public class GstFetchService {
             try {
                 com.fasterxml.jackson.databind.JsonNode rpacpcData = rpacpcApiService.fetchGstDetails(gstin);
                 mapRpacpcJsonToEntity(entity, rpacpcData);
+                entity.setSource("API");
+                entity.setDataSource("API");
+                entity.setApiError(false);
+                entity.setLastApiSync(LocalDateTime.now());
                 GstDetailsEntity saved = gstDetailsRepository.save(entity);
                 emailService.sendNewGstNotification(gstin);
                 return saved;
@@ -105,6 +109,10 @@ public class GstFetchService {
                 // Fallback to Deepvue if RPACPC fails
                 DeepvueGstDto.DataPayload data = deepvueApiService.fetchGstDetails(gstin);
                 mapApiDataToEntity(entity, data);
+                entity.setSource("API");
+                entity.setDataSource("API");
+                entity.setApiError(false);
+                entity.setLastApiSync(LocalDateTime.now());
                 GstDetailsEntity saved = gstDetailsRepository.save(entity);
                 emailService.sendNewGstNotification(gstin);
                 return saved;

@@ -592,4 +592,122 @@ public class MsmeServiceTest {
         assertEquals("2023-24", res.getLastYearDataYear());
         verifyNoInteractions(rpacpcApiService);
     }
+
+    @Test
+    void testGetCertificatePdfBytesAndControllerEndpoint() throws Exception {
+        byte[] samplePdfBytes = "%PDF-1.4 synthetic-udyam-certificate".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        String base64Pdf = java.util.Base64.getEncoder().encodeToString(samplePdfBytes);
+        String rawJson = """
+                {
+                  "pan_number": "AABCS1234D",
+                  "msme_status": "YES",
+                  "udyam_number": "UDYAM-DL-06-0024762",
+                  "udyam_full_details": {
+                    "udyam_registration_number": "UDYAM-DL-06-0024762",
+                    "name_of_enterprise": "DELHI STEEL WORKS",
+                    "pdf": "%s"
+                  }
+                }
+                """.formatted(base64Pdf);
+
+        MsmeDetailsEntity stored = MsmeDetailsEntity.builder()
+                .gstin("07AABCS1234D1Z1")
+                .panNumber("AABCS1234D")
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-DL-06-0024762")
+                .enterpriseName("DELHI STEEL WORKS")
+                .rawResponseJson(rawJson)
+                .build();
+
+        when(msmeDetailsRepository.findByGstinIgnoreCase("07AABCS1234D1Z1")).thenReturn(Optional.of(stored));
+        when(msmeDetailsRepository.findByGstinIgnoreCase("07ZZZZZ0000Z1Z9")).thenReturn(Optional.empty());
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(0L);
+
+        MsmeDto.MsmeDetailsResponse dto = msmeService.getMsmeFromDatabaseOnly("07AABCS1234D1Z1");
+        assertTrue(dto.isHasCertificatePdf());
+
+        Optional<byte[]> pdfOpt = msmeService.getCertificatePdfBytes("07AABCS1234D1Z1");
+        assertTrue(pdfOpt.isPresent());
+        assertArrayEquals(samplePdfBytes, pdfOpt.get());
+
+        mockMvc.perform(get("/api/v1/msme/07AABCS1234D1Z1/certificate-pdf"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_PDF))
+                .andExpect(content().bytes(samplePdfBytes));
+
+        mockMvc.perform(get("/api/v1/msme/07ZZZZZ0000Z1Z9/certificate-pdf"))
+                .andExpect(status().isNotFound());
+
+        verifyNoInteractions(rpacpcApiService);
+    }
+
+    @Test
+    void testEnterpriseClassificationHistoryAndNicActivityCodesExtracted() {
+        String rawJson = """
+                {
+                  "pan_number": "AABCJ0355R",
+                  "msme_status": "YES",
+                  "udyam_number": "UDYAM-UP-43-0069567",
+                  "udyam_full_details": {
+                    "udyam_registration_number": "UDYAM-UP-43-0069567",
+                    "name_of_enterprise": "M/S J K CEMENT LIMITED",
+                    "enterprise_type": [
+                      {"classification_year": "2020-21", "data_year": "2018-19", "enterprise_type": "Small"},
+                      {"classification_year": "2026-27", "data_year": "2024-25", "enterprise_type": "Not An MSME"},
+                      {"classification_year": "2025-26", "data_year": "2023-24", "enterprise_type": "Not An MSME"},
+                      {"classification_year": "2024-25", "data_year": "2022-23", "enterprise_type": "Not An MSME"},
+                      {"classification_year": "2023-24", "data_year": "2021-22", "enterprise_type": "Micro"},
+                      {"classification_year": "2022-23", "data_year": "2020-21", "enterprise_type": "Micro"},
+                      {"classification_year": "2021-22", "data_year": "2019-20", "enterprise_type": "Micro"}
+                    ],
+                    "national_industry_classification_code": [
+                      {
+                        "sno.": "1",
+                        "nic_2_digit": "23 - Manufacture of other non-metallic mineral products",
+                        "nic_4_digit": "2394 - Manufacture of cement, lime and plaster",
+                        "nic_5_digit": "23943 - Manufacture of asbestos cement",
+                        "activity": "Manufacturing",
+                        "date": "07/07/2023"
+                      },
+                      {
+                        "sno.": "2",
+                        "nic_2_digit": "46 - Wholesale trade",
+                        "nic_4_digit": "4663 - Wholesale of construction materials",
+                        "nic_5_digit": "46632 - Wholesale of cement",
+                        "activity": "Trading"
+                      }
+                    ]
+                  }
+                }
+                """;
+
+        MsmeDetailsEntity stored = MsmeDetailsEntity.builder()
+                .gstin("20AABCJ0355R1ZL")
+                .panNumber("AABCJ0355R")
+                .msmeStatus("VERIFIED")
+                .udyamNumber("UDYAM-UP-43-0069567")
+                .enterpriseName("M/S J K CEMENT LIMITED")
+                .rawResponseJson(rawJson)
+                .build();
+
+        when(msmeDetailsRepository.findByGstinIgnoreCase("20AABCJ0355R1ZL")).thenReturn(Optional.of(stored));
+        when(msmeApiLogRepository.countByCallDateAndCallTypeAndStatusNotIn(any(), eq("AUTO"), anyCollection()))
+                .thenReturn(0L);
+
+        MsmeDto.MsmeDetailsResponse res = msmeService.getMsmeFromDatabaseOnly("20AABCJ0355R1ZL");
+
+        assertNotNull(res.getEnterpriseClassificationHistory());
+        assertEquals(6, res.getEnterpriseClassificationHistory().size());
+        assertEquals("2026-27: Not An MSME", res.getEnterpriseClassificationHistory().get(0));
+        assertEquals("2023-24: Micro", res.getEnterpriseClassificationHistory().get(3));
+        assertEquals("2021-22: Micro", res.getEnterpriseClassificationHistory().get(5));
+
+        assertNotNull(res.getNicBusinessActivityCodes());
+        assertEquals(2, res.getNicBusinessActivityCodes().size());
+        assertTrue(res.getNicBusinessActivityCodes().get(0).contains("23943 - Manufacture of asbestos cement"));
+        assertTrue(res.getNicBusinessActivityCodes().get(0).contains("(Manufacturing)"));
+        assertTrue(res.getNicBusinessActivityCodes().get(1).contains("46632 - Wholesale of cement"));
+        verifyNoInteractions(rpacpcApiService);
+    }
 }

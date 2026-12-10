@@ -12,4 +12,7 @@ public interface ClientLogoRepository extends JpaRepository<ClientLogoEntity, Lo
     Optional<ClientLogoEntity> findByGstinIgnoreCase(String gstin);
     boolean existsByGstinIgnoreCase(String gstin);
     void deleteByGstinIgnoreCase(String gstin);
+
+    @org.springframework.data.jpa.repository.Query("SELECT UPPER(TRIM(l.gstin)) FROM ClientLogoEntity l WHERE l.logoData IS NOT NULL AND TRIM(l.logoData) <> ''")
+    java.util.List<String> findAllGstinsWithLogo();
 }

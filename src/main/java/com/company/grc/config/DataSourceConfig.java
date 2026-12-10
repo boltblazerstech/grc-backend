@@ -34,15 +34,32 @@ public class DataSourceConfig {
         String password = env.getProperty("SPRING_DATASOURCE_PASSWORD");
         if (password == null) password = env.getProperty("spring.datasource.password", "");
 
+        int maxPool = parseIntProp(env.getProperty("spring.datasource.hikari.maximum-pool-size"), 20);
+        int minIdle = parseIntProp(env.getProperty("spring.datasource.hikari.minimum-idle"), 3);
+
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(normalizeUrl(url));
         config.setUsername(username);
         config.setPassword(password);
-        config.setMaximumPoolSize(10);
-        config.setMinimumIdle(2);
-        config.setIdleTimeout(30000);
-        config.setConnectionTimeout(30000);
+        config.setMaximumPoolSize(maxPool);
+        config.setMinimumIdle(minIdle);
+        config.setIdleTimeout(300_000);
+        config.setConnectionTimeout(30_000);
+        config.setKeepaliveTime(120_000);
+        config.setMaxLifetime(1_200_000);
+        config.setLeakDetectionThreshold(30_000);
+        config.addDataSourceProperty("connectTimeout", "10");
+        config.addDataSourceProperty("socketTimeout", "60");
         return new HikariDataSource(config);
+    }
+
+    private int parseIntProp(String raw, int fallback) {
+        if (raw == null || raw.isBlank()) return fallback;
+        try {
+            return Math.max(1, Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
     }
 
     private String normalizeUrl(String url) {

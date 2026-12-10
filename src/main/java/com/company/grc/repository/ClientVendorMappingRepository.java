@@ -42,4 +42,28 @@ public interface ClientVendorMappingRepository extends JpaRepository<ClientVendo
     @Modifying
     @Query("DELETE FROM ClientVendorMappingEntity m WHERE m.client.id = :clientId")
     void deleteByClientId(@Param("clientId") Long clientId);
+
+    interface MappingSummaryProjection {
+        Long getClientId();
+        String getClientName();
+        String getClientGstin();
+        String getVendorGstin();
+        java.time.LocalDateTime getMappedAt();
+    }
+
+    interface ClientVendorCountProjection {
+        Long getClientId();
+        Long getVendorCount();
+    }
+
+    @Query("SELECT c.id AS clientId, c.clientName AS clientName, c.clientGstin AS clientGstin, m.vendorGstin AS vendorGstin, m.mappedAt AS mappedAt " +
+           "FROM ClientVendorMappingEntity m JOIN m.client c ORDER BY m.mappedAt DESC")
+    List<MappingSummaryProjection> findAllMappingSummaries();
+
+    @Query("SELECT c.id AS clientId, c.clientName AS clientName, c.clientGstin AS clientGstin, m.vendorGstin AS vendorGstin, m.mappedAt AS mappedAt " +
+           "FROM ClientVendorMappingEntity m JOIN m.client c WHERE UPPER(TRIM(m.vendorGstin)) IN :vendorGstins ORDER BY m.mappedAt DESC")
+    List<MappingSummaryProjection> findMappingSummariesByVendorGstinIn(@Param("vendorGstins") java.util.Collection<String> vendorGstins);
+
+    @Query("SELECT m.client.id AS clientId, COUNT(m) AS vendorCount FROM ClientVendorMappingEntity m GROUP BY m.client.id")
+    List<ClientVendorCountProjection> countVendorsGroupedByClient();
 }

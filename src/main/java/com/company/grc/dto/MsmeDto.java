@@ -39,6 +39,8 @@ public class MsmeDto {
         private String lastYearEnterpriseType;
         private String lastYearClassificationYear;
         private String lastYearDataYear;
+        private List<String> enterpriseClassificationHistory;
+        private List<String> nicBusinessActivityCodes;
         private String organizationType;
         private String majorActivity; // Services, Manufacturing
         private String dateOfIncorporation;
@@ -55,6 +57,7 @@ public class MsmeDto {
         private LocalDateTime lastFetchedAt;
         private String source; // 'DATABASE', 'RPACPC_BV008', 'BLOCKED_LIMIT', 'API_ERROR'
         private boolean fromDatabase;
+        private boolean hasCertificatePdf;
         private long dailyAutoQuotaRemaining;
         private String message;
     }

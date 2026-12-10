@@ -22,20 +22,18 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Orchestrates Direct API Update for a vendor GSTIN with strict staleness & cycle-date thresholds:
- * - GSTN & GST Returns (GSTR-1: 10th, GSTR-3B: 21st of every month): > 1 month ago and cycle day reached
- * - GSTR-7 (11th of every month): > 1 month ago and 11th of current month reached
- * - MSME Status (annual 1st April reset): > 6 months ago and after next 1st April reclassification
+ * Orchestrates Direct API Update for a vendor GSTIN using strict cycle-date unlock thresholds
+ * measured from the last successful update:
+ * - GSTN & GST Returns (GSTR-1: 10th, GSTR-3B: 21st): locked until the next 21st of the month after last update
+ * - GSTR-7 (11th): locked until the next 11th of the month after last update
+ * - MSME Status (1st April): locked until the next 1st April after last update
  */
 @Service
 public class DirectApiUpdateService {
 
     private static final Logger log = LoggerFactory.getLogger(DirectApiUpdateService.class);
-    static final long GST_STALE_MONTHS = 1L;
     static final int GST_CYCLE_DAY = 21;
-    static final long GSTR7_STALE_MONTHS = 1L;
     static final int GSTR7_CYCLE_DAY = 11;
-    static final long MSME_STALE_MONTHS = 6L;
     private static final DateTimeFormatter DISPLAY_DATE_FMT = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH);
 
     private final GstDetailsRepository gstDetailsRepository;
@@ -78,17 +76,17 @@ public class DirectApiUpdateService {
 
         GstDetailsEntity gstBefore = findGstEntity(cleanGstin).orElse(null);
 
-        // 1. GSTN & GST Returns (GSTR-1: 10th, GSTR-3B: 21st): > 1 month since last successful update & 21st reached
+        // 1. GSTN & GST Returns (GSTR-1: 10th, GSTR-3B: 21st): locked until next 21st after last successful update
         LocalDateTime lastSuccessfulGst = ClientService.resolveSuccessfulGstSyncTimestamp(
                 gstBefore, gstBefore != null ? gstBefore.getGstStatus() : null);
-        boolean gstDue = isGstRefreshDue(gstBefore, lastSuccessfulGst, now);
+        boolean gstDue = isMonthlyCycleDue(lastSuccessfulGst, GST_CYCLE_DAY, now);
 
         String gstOutcome;
         String gstMessage;
         if (!gstDue) {
-            LocalDate nextGstDate = computeNextMonthlyCycleDate(lastSuccessfulGst, GST_STALE_MONTHS, GST_CYCLE_DAY, now);
+            LocalDate nextGstDate = computeNextMonthlyCycleDate(lastSuccessfulGst, GST_CYCLE_DAY);
             gstOutcome = "skipped";
-            gstMessage = "GSTN, GSTR-1 (10th) & GSTR-3B (21st) next eligible on " + nextGstDate.format(DISPLAY_DATE_FMT) + ".";
+            gstMessage = "GSTN, GSTR-1 (10th) & GSTR-3B (21st) next enabled on " + nextGstDate.format(DISPLAY_DATE_FMT) + ".";
         } else {
             try {
                 Map<String, String> refreshResult = grcCalculationService.refreshFromApi(List.of(cleanGstin), actor);
@@ -110,16 +108,16 @@ public class DirectApiUpdateService {
         // Reload GST record so newly created entities or preserved fields are visible to GSTR-7 / MSME steps
         GstDetailsEntity gstCurrent = findGstEntity(cleanGstin).orElse(gstBefore);
 
-        // 2. GSTR-7 (11th of every month): > 1 month since last successful update & 11th reached
+        // 2. GSTR-7 (11th of every month): locked until next 11th after last successful update
         LocalDateTime lastSuccessfulGstr7 = gstCurrent != null ? gstCurrent.getGstr7LastUpdated() : null;
-        boolean gstr7Due = isMonthlyCycleDue(lastSuccessfulGstr7, GSTR7_STALE_MONTHS, GSTR7_CYCLE_DAY, now);
+        boolean gstr7Due = isMonthlyCycleDue(lastSuccessfulGstr7, GSTR7_CYCLE_DAY, now);
 
         String gstr7Outcome;
         String gstr7Message;
         if (!gstr7Due) {
-            LocalDate nextGstr7Date = computeNextMonthlyCycleDate(lastSuccessfulGstr7, GSTR7_STALE_MONTHS, GSTR7_CYCLE_DAY, now);
+            LocalDate nextGstr7Date = computeNextMonthlyCycleDate(lastSuccessfulGstr7, GSTR7_CYCLE_DAY);
             gstr7Outcome = "skipped";
-            gstr7Message = "GSTR-7 (11th) next eligible on " + nextGstr7Date.format(DISPLAY_DATE_FMT) + ".";
+            gstr7Message = "GSTR-7 next enabled on " + nextGstr7Date.format(DISPLAY_DATE_FMT) + " (11th monthly cycle).";
         } else {
             try {
                 gstr7Service.refreshGstr7FromApi(cleanGstin, actor);
@@ -146,7 +144,7 @@ public class DirectApiUpdateService {
             if (!msmeDue) {
                 LocalDate nextMsmeDate = computeNextMsmeEligibleDate(lastSuccessfulMsme);
                 msmeOutcome = "skipped";
-                msmeMessage = "MSME status next eligible on " + nextMsmeDate.format(DISPLAY_DATE_FMT) + " (> 6 months & 1st April cycle).";
+                msmeMessage = "MSME status next enabled on " + nextMsmeDate.format(DISPLAY_DATE_FMT) + " (annual 1st April cycle).";
             } else {
                 try {
                     MsmeDto.MsmeDetailsResponse msmeResp = msmeService.getMsmeDetails(cleanGstin, true, true);
@@ -215,36 +213,30 @@ public class DirectApiUpdateService {
                 .build();
     }
 
-    static boolean isOlderThanCutoff(LocalDateTime lastSuccess, LocalDateTime cutoff) {
-        return lastSuccess == null || lastSuccess.isBefore(cutoff);
-    }
-
-    static boolean isGstRefreshDue(GstDetailsEntity gstBefore, LocalDateTime lastSuccess, LocalDateTime now) {
+    static boolean isMonthlyCycleDue(LocalDateTime lastSuccess, int cycleDay, LocalDateTime now) {
         if (lastSuccess == null) {
             return true;
         }
-        boolean cycleReached = now.getDayOfMonth() >= GST_CYCLE_DAY;
-        if (!cycleReached) {
-            return false;
-        }
-        return lastSuccess.isBefore(now.minusMonths(GST_STALE_MONTHS)) || isMissingDelayedMonths(gstBefore);
+        LocalDate nextCycleDate = getNextMonthlyCycleDateAfter(lastSuccess.toLocalDate(), cycleDay);
+        return !now.toLocalDate().isBefore(nextCycleDate);
     }
 
-    static boolean isMonthlyCycleDue(LocalDateTime lastSuccess, long staleMonths, int cycleDay, LocalDateTime now) {
+    static LocalDate computeNextMonthlyCycleDate(LocalDateTime lastSuccess, int cycleDay) {
         if (lastSuccess == null) {
-            return true;
+            return LocalDate.now();
         }
-        return now.getDayOfMonth() >= cycleDay && lastSuccess.isBefore(now.minusMonths(staleMonths));
+        return getNextMonthlyCycleDateAfter(lastSuccess.toLocalDate(), cycleDay);
     }
 
-    static LocalDate computeNextMonthlyCycleDate(LocalDateTime lastSuccess, long staleMonths, int cycleDay, LocalDateTime now) {
-        LocalDate today = now.toLocalDate();
-        if (lastSuccess == null) {
-            return today;
+    static LocalDate getNextMonthlyCycleDateAfter(LocalDate date, int cycleDay) {
+        int clampedSame = Math.min(cycleDay, date.lengthOfMonth());
+        LocalDate sameMonthCycle = date.withDayOfMonth(clampedSame);
+        if (date.isBefore(sameMonthCycle)) {
+            return sameMonthCycle;
         }
-        LocalDate minAgeDate = lastSuccess.plusMonths(staleMonths).toLocalDate();
-        LocalDate candidate = minAgeDate.isAfter(today) ? minAgeDate : today;
-        return candidate.getDayOfMonth() >= cycleDay ? candidate : candidate.withDayOfMonth(cycleDay);
+        LocalDate nextMonth = date.plusMonths(1);
+        int clampedNext = Math.min(cycleDay, nextMonth.lengthOfMonth());
+        return nextMonth.withDayOfMonth(clampedNext);
     }
 
     static boolean isMsmeCycleDue(LocalDateTime lastSuccess, LocalDateTime now) {
@@ -252,35 +244,19 @@ public class DirectApiUpdateService {
             return true;
         }
         LocalDate nextApril1 = getNextAprilFirstAfter(lastSuccess.toLocalDate());
-        return !now.toLocalDate().isBefore(nextApril1) && lastSuccess.isBefore(now.minusMonths(MSME_STALE_MONTHS));
+        return !now.toLocalDate().isBefore(nextApril1);
     }
 
     static LocalDate computeNextMsmeEligibleDate(LocalDateTime lastSuccess) {
         if (lastSuccess == null) {
             return LocalDate.now();
         }
-        LocalDate minAgeDate = lastSuccess.plusMonths(MSME_STALE_MONTHS).toLocalDate();
-        LocalDate nextApril1 = getNextAprilFirstAfter(lastSuccess.toLocalDate());
-        return minAgeDate.isAfter(nextApril1) ? minAgeDate : nextApril1;
+        return getNextAprilFirstAfter(lastSuccess.toLocalDate());
     }
 
     static LocalDate getNextAprilFirstAfter(LocalDate date) {
         LocalDate aprilSameYear = LocalDate.of(date.getYear(), 4, 1);
         return date.isBefore(aprilSameYear) ? aprilSameYear : LocalDate.of(date.getYear() + 1, 4, 1);
-    }
-
-    static boolean isMissingDelayedMonths(GstDetailsEntity gst) {
-        if (gst == null) {
-            return false;
-        }
-        if ("Manual".equalsIgnoreCase(gst.getDataSource()) || "Manual".equalsIgnoreCase(gst.getSource())) {
-            return false;
-        }
-        boolean missingGstr1 = gst.getDelayCountGstr1() != null && gst.getDelayCountGstr1() > 0
-                && (gst.getDelayedMonthsGstr1() == null || gst.getDelayedMonthsGstr1().isBlank());
-        boolean missingGstr3b = gst.getDelayCountGstr3b() != null && gst.getDelayCountGstr3b() > 0
-                && (gst.getDelayedMonthsGstr3b() == null || gst.getDelayedMonthsGstr3b().isBlank());
-        return missingGstr1 || missingGstr3b;
     }
 
     private Optional<GstDetailsEntity> findGstEntity(String cleanGstin) {

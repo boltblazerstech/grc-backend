@@ -4,6 +4,7 @@ import com.company.grc.GrcApplication;
 import com.company.grc.dto.RpacpcGstDto;
 import com.company.grc.dto.RpacpcMsmeDto;
 import com.company.grc.dto.RpacpcPanToGstDto;
+import com.company.grc.entity.ExternalApiHitLogEntity;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -48,16 +49,23 @@ public class RpacpcApiService {
 
     private final RestTemplate restTemplate;
     private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ExternalApiHitLogService apiHitLogService;
 
     public RpacpcApiService() {
-        this(GrcApplication.createRestTemplateWithTimeouts(10_000, 20_000));
+        this(GrcApplication.createRestTemplateWithTimeouts(10_000, 20_000), null);
+    }
+
+    public RpacpcApiService(@Qualifier("externalApiRestTemplate") RestTemplate restTemplate) {
+        this(restTemplate, null);
     }
 
     @Autowired
-    public RpacpcApiService(@Qualifier("externalApiRestTemplate") RestTemplate restTemplate) {
+    public RpacpcApiService(@Qualifier("externalApiRestTemplate") RestTemplate restTemplate,
+                            @Autowired(required = false) ExternalApiHitLogService apiHitLogService) {
         this.restTemplate = restTemplate != null
                 ? restTemplate
                 : GrcApplication.createRestTemplateWithTimeouts(10_000, 20_000);
+        this.apiHitLogService = apiHitLogService;
     }
 
     // In-memory cost control daily hit tracker for bv010 (bv008 uses DB-backed limit in MsmeService)
@@ -80,7 +88,7 @@ public class RpacpcApiService {
         return token != null && !token.isBlank() && secretKey != null && !secretKey.isBlank();
     }
 
-    private JsonNode postToRpacpc(String endpoint, Object payload, String apiLabel) {
+    private JsonNode postToRpacpc(String endpoint, Object payload, String apiLabel, String apiType, String identifier) {
         if (!hasCredentials()) {
             throw new IllegalStateException("RPACPC credentials (token or secretKey) are missing.");
         }
@@ -95,25 +103,53 @@ public class RpacpcApiService {
 
         HttpEntity<Object> entity = new HttpEntity<>(payload, headers);
 
+        long startNanos = System.nanoTime();
+        Integer httpStatus = null;
+        boolean success = false;
+        String errorMessage = null;
+
         try {
             ResponseEntity<String> response = restTemplate.postForEntity(targetUrl, entity, String.class);
+            httpStatus = response.getStatusCode().value();
             if (!response.getStatusCode().is2xxSuccessful() || response.getBody() == null) {
+                errorMessage = "HTTP " + response.getStatusCode();
                 throw new RuntimeException("RPACPC " + apiLabel + " returned HTTP " + response.getStatusCode());
             }
             JsonNode root = objectMapper.readTree(response.getBody());
             String status = root.path("status").asText("");
             if ("UNAUTHORISED".equalsIgnoreCase(status) || "UNAUTHORIZED".equalsIgnoreCase(status)) {
-                throw new RuntimeException("RPACPC " + apiLabel + " unauthorized: " + root.path("message").asText("Not Authorized"));
+                errorMessage = root.path("message").asText("Not Authorized");
+                throw new RuntimeException("RPACPC " + apiLabel + " unauthorized: " + errorMessage);
             }
+            success = true;
             return root;
         } catch (HttpStatusCodeException e) {
+            httpStatus = e.getStatusCode().value();
             String respBody = e.getResponseBodyAsString();
-            throw new RuntimeException("RPACPC " + apiLabel + " error (" + e.getStatusCode() + "): "
-                    + (respBody.isBlank() ? e.getMessage() : respBody));
+            errorMessage = respBody.isBlank() ? e.getMessage() : respBody;
+            throw new RuntimeException("RPACPC " + apiLabel + " error (" + e.getStatusCode() + "): " + errorMessage);
         } catch (RuntimeException e) {
+            if (errorMessage == null) {
+                errorMessage = e.getMessage();
+            }
             throw e;
         } catch (Exception e) {
+            errorMessage = e.getMessage();
             throw new RuntimeException("RPACPC " + apiLabel + " invocation failed: " + e.getMessage(), e);
+        } finally {
+            if (apiHitLogService != null) {
+                long latencyMs = Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+                apiHitLogService.recordHit(
+                        apiType,
+                        ExternalApiHitLogEntity.PROVIDER_RPACPC,
+                        normalizedPath,
+                        identifier,
+                        httpStatus,
+                        success,
+                        latencyMs,
+                        errorMessage
+                );
+            }
         }
     }
 
@@ -144,7 +180,13 @@ public class RpacpcApiService {
                 .liabilityPaidDetails(true)
                 .build();
 
-        return postToRpacpc(gstEndpoint, payload, "GST (bv010)");
+        return postToRpacpc(
+                gstEndpoint,
+                payload,
+                "GST (bv010)",
+                ExternalApiHitLogEntity.TYPE_GST_TO_COMPANY,
+                cleanGstin
+        );
     }
 
     /**
@@ -169,7 +211,13 @@ public class RpacpcApiService {
                 .is_printable(true)
                 .build();
 
-        return postToRpacpc(msmeEndpoint, payload, "MSME (bv008)");
+        return postToRpacpc(
+                msmeEndpoint,
+                payload,
+                "MSME (bv008)",
+                ExternalApiHitLogEntity.TYPE_MSME_UPDATE,
+                cleanPan
+        );
     }
 
     /**
@@ -189,7 +237,13 @@ public class RpacpcApiService {
                 .pan(cleanPan)
                 .build();
 
-        return postToRpacpc(panToGstEndpoint, payload, "PAN-to-GST (bv012)");
+        return postToRpacpc(
+                panToGstEndpoint,
+                payload,
+                "PAN-to-GST (bv012)",
+                ExternalApiHitLogEntity.TYPE_PAN_TO_GST,
+                cleanPan
+        );
     }
 
     public int getRemainingDailyQuota() {

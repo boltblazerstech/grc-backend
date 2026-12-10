@@ -12,4 +12,7 @@ import java.util.Optional;
 public interface GrcScoreRepository extends JpaRepository<GrcScoreEntity, String> {
     @Query("SELECT s FROM GrcScoreEntity s WHERE UPPER(TRIM(s.gstin)) = UPPER(TRIM(:gstin))")
     Optional<GrcScoreEntity> findByGstinNormalized(@Param("gstin") String gstin);
+
+    @Query("SELECT s FROM GrcScoreEntity s WHERE UPPER(TRIM(s.gstin)) IN :gstins")
+    java.util.List<GrcScoreEntity> findByGstinUpperIn(@Param("gstins") java.util.Collection<String> gstins);
 }

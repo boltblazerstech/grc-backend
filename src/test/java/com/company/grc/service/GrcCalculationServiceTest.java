@@ -18,6 +18,7 @@ import com.company.grc.rule.GrcRuleEngine;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.mockito.Mockito;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -471,5 +472,146 @@ public class GrcCalculationServiceTest {
         ApiDto.GstAppDetailsResponse cleared = grcCalculationService.updateGstDetails(gstin, clearReq);
         assertEquals(0, cleared.getDelayCountGstr3b());
         assertNull(cleared.getDelayedMonthsGstr3b());
+    }
+
+    @Test
+    void testCalculateScoreNewGstinFromScrapDmsAutoFetchesGstGstr1Gstr3bGstr7AndMsme() {
+        String gstin = "27NEWSC9999D1Z5";
+        LocalDateTime now = LocalDateTime.now();
+        Gstr7Service gstr7Service = Mockito.mock(Gstr7Service.class);
+
+        GrcCalculationService service = new GrcCalculationService(
+                gstFetchService,
+                ruleEngine,
+                grcScoreRepository,
+                gstDetailsRepository,
+                new GrcScoreConfig(),
+                Mockito.mock(PanHsnConfigRepository.class),
+                Mockito.mock(HsnCategoryRepository.class),
+                Mockito.mock(Gstr7FilingDetailRepository.class),
+                Mockito.mock(Gstr7ReviewRepository.class),
+                msmeService,
+                msmeDetailsRepository,
+                gstr7Service
+        );
+        ReflectionTestUtils.setField(service, "frontendBaseUrl", "https://grc.scrapli.in");
+
+        GstDetailsEntity initialDetails = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .apiError(false)
+                .gstStatus("Active")
+                .delayCountGstr1(1)
+                .delayCountGstr3b(0)
+                .delayedMonthsGstr1("Oct")
+                .build();
+        GstDetailsEntity updatedWithGstr7 = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .apiError(false)
+                .gstStatus("Active")
+                .delayCountGstr1(1)
+                .delayCountGstr3b(0)
+                .delayedMonthsGstr1("Oct")
+                .gstdNo("27NEWSC9999D1D5")
+                .gstr7Status("Regular with Delay")
+                .gstr7DelayCount(2)
+                .gstr7MissedCount(0)
+                .gstr7LastUpdated(now)
+                .build();
+
+        when(grcScoreRepository.findById(gstin))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(GrcScoreEntity.builder().gstin(gstin).score(24).calculatedAt(now).build()));
+        when(gstDetailsRepository.findById(gstin))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(updatedWithGstr7))
+                .thenReturn(Optional.of(updatedWithGstr7));
+        when(gstFetchService.getGstDetails(gstin)).thenReturn(initialDetails);
+        when(ruleEngine.calculateScore(updatedWithGstr7)).thenReturn(new BigDecimal("24"));
+        when(msmeService.getMsmeDetails(gstin, false, false)).thenReturn(
+                MsmeDto.MsmeDetailsResponse.builder()
+                        .gstin(gstin)
+                        .panNumber("NEWSC9999D")
+                        .msmeStatus("VERIFIED")
+                        .udyamNumber("UDYAM-MH-01-0099999")
+                        .fromDatabase(false)
+                        .source("RPACPC_BV008")
+                        .build()
+        );
+
+        ApiDto.GrcResponse res = service.calculateScore(gstin);
+
+        assertEquals(24, res.getGrcScore());
+        assertEquals("Regular with 2 delays", res.getGstr7FilingStatus());
+        assertEquals("VERIFIED", res.getMsme().getMsmeStatus());
+
+        InOrder order = inOrder(gstFetchService, gstr7Service, msmeService, ruleEngine);
+        order.verify(gstFetchService).getGstDetails(gstin);
+        order.verify(gstr7Service).syncGstr7IfUnchecked(gstin, "ScrapDMS-Auto");
+        order.verify(msmeService).getMsmeDetails(gstin, false, false);
+        order.verify(ruleEngine).calculateScore(updatedWithGstr7);
+
+        // Repeat ScrapDMS lookup on already-scored vendor must not re-call external GST or GSTR-7 sync
+        ApiDto.GrcResponse cached = service.calculateScore(gstin);
+        assertEquals(24, cached.getGrcScore());
+        verify(gstFetchService, times(1)).getGstDetails(gstin);
+        verify(gstr7Service, times(1)).syncGstr7IfUnchecked(gstin, "ScrapDMS-Auto");
+    }
+
+    @Test
+    void testCalculateScoreNewGstinContinuesCleanlyIfGstr7AutoSyncFails() {
+        String gstin = "27FAILG7777E1Z5";
+        LocalDateTime now = LocalDateTime.now();
+        Gstr7Service gstr7Service = Mockito.mock(Gstr7Service.class);
+        doThrow(new RuntimeException("Transient GSTR-7 timeout"))
+                .when(gstr7Service).syncGstr7IfUnchecked(gstin, "ScrapDMS-Auto");
+
+        GrcCalculationService service = new GrcCalculationService(
+                gstFetchService,
+                ruleEngine,
+                grcScoreRepository,
+                gstDetailsRepository,
+                new GrcScoreConfig(),
+                Mockito.mock(PanHsnConfigRepository.class),
+                Mockito.mock(HsnCategoryRepository.class),
+                Mockito.mock(Gstr7FilingDetailRepository.class),
+                Mockito.mock(Gstr7ReviewRepository.class),
+                msmeService,
+                msmeDetailsRepository,
+                gstr7Service
+        );
+        ReflectionTestUtils.setField(service, "frontendBaseUrl", "https://grc.scrapli.in");
+
+        GstDetailsEntity details = GstDetailsEntity.builder()
+                .gstin(gstin)
+                .apiError(false)
+                .gstStatus("Active")
+                .gstr7Status("NA")
+                .build();
+
+        when(grcScoreRepository.findById(gstin))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(GrcScoreEntity.builder().gstin(gstin).score(15).calculatedAt(now).build()));
+        when(gstDetailsRepository.findById(gstin))
+                .thenReturn(Optional.empty())
+                .thenReturn(Optional.of(details))
+                .thenReturn(Optional.of(details));
+        when(gstFetchService.getGstDetails(gstin)).thenReturn(details);
+        when(ruleEngine.calculateScore(details)).thenReturn(new BigDecimal("15"));
+        when(msmeService.getMsmeDetails(gstin, false, false)).thenReturn(
+                MsmeDto.MsmeDetailsResponse.builder()
+                        .gstin(gstin)
+                        .panNumber("FAILG7777E")
+                        .msmeStatus("NO")
+                        .fromDatabase(false)
+                        .source("RPACPC_BV008")
+                        .build()
+        );
+
+        ApiDto.GrcResponse res = service.calculateScore(gstin);
+
+        assertEquals(15, res.getGrcScore());
+        assertEquals("NO", res.getMsme().getMsmeStatus());
+        verify(gstr7Service).syncGstr7IfUnchecked(gstin, "ScrapDMS-Auto");
+        verify(msmeService).getMsmeDetails(gstin, false, false);
     }
 }

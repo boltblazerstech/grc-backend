@@ -17,6 +17,9 @@ public interface GstDetailsRepository extends JpaRepository<GstDetailsEntity, St
     @Query("SELECT g FROM GstDetailsEntity g WHERE UPPER(TRIM(g.gstin)) = UPPER(TRIM(:gstin))")
     java.util.Optional<GstDetailsEntity> findByGstinNormalized(@Param("gstin") String gstin);
 
+    @Query("SELECT g FROM GstDetailsEntity g WHERE UPPER(TRIM(g.gstin)) IN :gstins")
+    List<GstDetailsEntity> findByGstinUpperIn(@Param("gstins") java.util.Collection<String> gstins);
+
     @Query("SELECT g.gstin FROM GstDetailsEntity g")
     List<String> findAllGstins();
 
