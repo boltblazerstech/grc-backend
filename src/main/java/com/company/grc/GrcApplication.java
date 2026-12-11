@@ -3,8 +3,12 @@ package com.company.grc;
 import jakarta.annotation.PostConstruct;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.boot.web.server.Compression;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
+import org.springframework.boot.web.servlet.server.ConfigurableServletWebServerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
+import org.springframework.util.unit.DataSize;
 import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.scheduling.annotation.EnableAsync;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
@@ -48,7 +52,23 @@ public class GrcApplication {
     }
 
     @Bean
-    public ApplicationRunner databaseMigrationRunner(JdbcTemplate jdbcTemplate) {
+    public WebServerFactoryCustomizer<ConfigurableServletWebServerFactory> compressionCustomizer() {
+        return factory -> {
+            Compression compression = new Compression();
+            compression.setEnabled(true);
+            compression.setMinResponseSize(DataSize.ofBytes(1024));
+            compression.setMimeTypes(new String[]{
+                    "application/json", "application/xml", "text/html",
+                    "text/xml", "text/plain", "application/javascript", "text/css"
+            });
+            factory.setCompression(compression);
+        };
+    }
+
+    @Bean
+    public ApplicationRunner databaseMigrationRunner(
+            JdbcTemplate jdbcTemplate,
+            com.company.grc.service.GrcCalculationService grcCalculationService) {
         return args -> {
             try {
                 System.out.println("[GrcApplication] Verifying database schema for recent manual migrations...");
@@ -173,6 +193,7 @@ public class GrcApplication {
                 }
 
                 System.out.println("[GrcApplication] Database schema verification successful.");
+                java.util.concurrent.CompletableFuture.runAsync(grcCalculationService::warmDetailsCache);
             } catch (Exception e) {
                 System.err.println("[GrcApplication] Failed to run manual database migration: " + e.getMessage());
             } finally {

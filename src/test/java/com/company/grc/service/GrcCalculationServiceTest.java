@@ -614,4 +614,59 @@ public class GrcCalculationServiceTest {
         verify(gstr7Service).syncGstr7IfUnchecked(gstin, "ScrapDMS-Auto");
         verify(msmeService).getMsmeDetails(gstin, false, false);
     }
+
+    @Test
+    void testGetAllDetailsWithScoresUsesLightMsmeAndGroupedGstr7Queries() {
+        Gstr7FilingDetailRepository filingRepo = Mockito.mock(Gstr7FilingDetailRepository.class);
+        MsmeService realMsmeService = new MsmeService(msmeDetailsRepository, Mockito.mock(com.company.grc.repository.MsmeApiLogRepository.class),
+                Mockito.mock(RpacpcApiService.class), null);
+
+        GrcCalculationService service = new GrcCalculationService(
+                gstFetchService,
+                ruleEngine,
+                grcScoreRepository,
+                gstDetailsRepository,
+                new GrcScoreConfig(),
+                Mockito.mock(PanHsnConfigRepository.class),
+                Mockito.mock(HsnCategoryRepository.class),
+                filingRepo,
+                Mockito.mock(Gstr7ReviewRepository.class),
+                realMsmeService,
+                msmeDetailsRepository,
+                Mockito.mock(Gstr7Service.class)
+        );
+        ReflectionTestUtils.setField(service, "frontendBaseUrl", "https://grc.scrapli.in");
+
+        String gstin = "27LIGHT1234A1Z5";
+        when(gstDetailsRepository.findAll()).thenReturn(List.of(
+                GstDetailsEntity.builder().gstin(gstin).tradeName("Light Metals").panNumber("LIGHT1234A").build()
+        ));
+        when(grcScoreRepository.findAll()).thenReturn(List.of(
+                GrcScoreEntity.builder().gstin(gstin).score(11).calculatedAt(LocalDateTime.now()).build()
+        ));
+        when(filingRepo.findLatestReturnPeriodsByGstin()).thenReturn(
+                List.<Object[]>of(new Object[]{gstin, "2026-11"})
+        );
+
+        MsmeDetailsRepository.MsmeLightRow lightRow = Mockito.mock(MsmeDetailsRepository.MsmeLightRow.class);
+        when(lightRow.getGstin()).thenReturn(gstin);
+        when(lightRow.getPanNumber()).thenReturn("LIGHT1234A");
+        when(lightRow.getMsmeStatus()).thenReturn("VERIFIED");
+        when(lightRow.getEnterpriseName()).thenReturn("LIGHT METALS");
+        when(lightRow.getRawResponseJsonLight()).thenReturn(
+                "{\"udyam_full_details\":{\"udyam_registration_number\":\"UDYAM-MH-01-0000111\",\"pdf\":\"PDF_PRESENT\",\"enterprise_type\":[{\"data_year\":\"2024-25\",\"classification_year\":\"2026-27\",\"enterprise_type\":\"Micro\"}]}}"
+        );
+        when(msmeDetailsRepository.findAllLightRows()).thenReturn(List.of(lightRow));
+
+        List<ApiDto.GstAppDetailsResponse> list = service.getAllDetailsWithScores();
+
+        assertEquals(1, list.size());
+        assertEquals("2026-11", list.get(0).getGstr7LastReturnPeriod());
+        assertNotNull(list.get(0).getMsme());
+        assertTrue(list.get(0).getMsme().isHasCertificatePdf());
+        assertEquals("Micro", list.get(0).getMsme().getEnterpriseType());
+
+        verify(filingRepo, never()).findAll();
+        verify(msmeDetailsRepository, never()).findAll();
+    }
 }

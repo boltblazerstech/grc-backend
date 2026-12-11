@@ -307,8 +307,8 @@ public class DirectApiUpdateServiceTest {
                         .header("Role", "viewer"))
                 .andExpect(status().isForbidden());
 
-        GstDetailsEntity gst = buildFreshGst(LocalDateTime.now().minusDays(2), LocalDateTime.now().minusDays(2));
-        MsmeDetailsEntity msme = buildMsme(GSTIN, "VERIFIED", LocalDateTime.now().minusDays(2));
+        GstDetailsEntity gst = buildFreshGst(LocalDateTime.now().minusMinutes(5), LocalDateTime.now().minusMinutes(5));
+        MsmeDetailsEntity msme = buildMsme(GSTIN, "VERIFIED", LocalDateTime.now().minusMinutes(5));
         when(gstDetailsRepository.findById(GSTIN)).thenReturn(Optional.of(gst));
         when(msmeDetailsRepository.findByGstinIgnoreCase(GSTIN)).thenReturn(Optional.of(msme));
         when(msmeDetailsRepository.findFirstByPanNumberIgnoreCaseOrderByLastFetchedAtDesc(PAN)).thenReturn(Optional.of(msme));

@@ -51,6 +51,14 @@ public class GrcCalculationService {
     private final MsmeDetailsRepository msmeDetailsRepository;
     private final Gstr7Service gstr7Service;
 
+    private static final long DETAILS_CACHE_SOFT_TTL_MS = 30_000L;
+    private static final long DETAILS_CACHE_HARD_TTL_MS = 300_000L;
+    private volatile List<ApiDto.GstAppDetailsResponse> cachedDetailsList;
+    private volatile long cachedDetailsAtMs = 0L;
+    private final Object detailsCacheLock = new Object();
+    private final java.util.concurrent.atomic.AtomicBoolean asyncRefreshRunning =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+
     @org.springframework.beans.factory.annotation.Value("${app.frontend.url:https://grc.scrapli.in}")
     private String frontendBaseUrl;
 
@@ -153,6 +161,7 @@ public class GrcCalculationService {
                     .updatedBy("Error-Default")
                     .build();
             grcScoreRepository.save(errorScore);
+            invalidateDetailsCache();
             return buildGrcResponse(
                     trimmedGstin,
                     config.DUMMY_DEFAULT_SCORE,
@@ -387,11 +396,13 @@ public class GrcCalculationService {
     @Transactional
     public void trashGstin(String gstin) {
         gstDetailsRepository.trashGstinNative(gstin);
+        invalidateDetailsCache();
     }
 
     @Transactional
     public void restoreGstin(String gstin) {
         gstDetailsRepository.restoreGstinNative(gstin);
+        invalidateDetailsCache();
     }
 
     @Transactional(readOnly = true)
@@ -401,8 +412,62 @@ public class GrcCalculationService {
                 .collect(Collectors.toList());
     }
 
-    @Transactional(readOnly = true)
+    public void invalidateDetailsCache() {
+        cachedDetailsList = null;
+        cachedDetailsAtMs = 0L;
+    }
+
+    @org.springframework.context.event.EventListener
+    public void onDashboardCacheEvict(DashboardCacheEvictEvent event) {
+        invalidateDetailsCache();
+    }
+
+    public void warmDetailsCache() {
+        try {
+            long start = System.currentTimeMillis();
+            List<ApiDto.GstAppDetailsResponse> warmed = getAllDetailsWithScores();
+            log.info("[Cache] Pre-warmed Dashboard snapshot ({} records in {} ms)",
+                    warmed != null ? warmed.size() : 0,
+                    System.currentTimeMillis() - start);
+        } catch (Exception e) {
+            log.warn("[Cache] Dashboard cache warm-up skipped: {}", e.getMessage());
+        }
+    }
+
     public List<ApiDto.GstAppDetailsResponse> getAllDetailsWithScores() {
+        long now = System.currentTimeMillis();
+        List<ApiDto.GstAppDetailsResponse> snapshot = cachedDetailsList;
+        long ageMs = now - cachedDetailsAtMs;
+        if (snapshot != null && ageMs < DETAILS_CACHE_HARD_TTL_MS) {
+            if (ageMs >= DETAILS_CACHE_SOFT_TTL_MS && asyncRefreshRunning.compareAndSet(false, true)) {
+                java.util.concurrent.CompletableFuture.runAsync(() -> {
+                    try {
+                        List<ApiDto.GstAppDetailsResponse> refreshed = computeAllDetailsWithScores();
+                        cachedDetailsList = refreshed;
+                        cachedDetailsAtMs = System.currentTimeMillis();
+                    } catch (Exception e) {
+                        log.warn("[Cache] Background Dashboard refresh skipped: {}", e.getMessage());
+                    } finally {
+                        asyncRefreshRunning.set(false);
+                    }
+                });
+            }
+            return snapshot;
+        }
+        synchronized (detailsCacheLock) {
+            now = System.currentTimeMillis();
+            snapshot = cachedDetailsList;
+            if (snapshot != null && (now - cachedDetailsAtMs) < DETAILS_CACHE_HARD_TTL_MS) {
+                return snapshot;
+            }
+            List<ApiDto.GstAppDetailsResponse> fresh = computeAllDetailsWithScores();
+            cachedDetailsList = fresh;
+            cachedDetailsAtMs = System.currentTimeMillis();
+            return fresh;
+        }
+    }
+
+    private List<ApiDto.GstAppDetailsResponse> computeAllDetailsWithScores() {
         List<GstDetailsEntity> allDetails = gstDetailsRepository.findAll();
         List<GrcScoreEntity> allScores = grcScoreRepository.findAll();
         log.info("[Score] grc_score rows={}, gst_details rows={}", allScores.size(), allDetails.size());
@@ -425,16 +490,29 @@ public class GrcCalculationService {
         Map<Long, HsnCategoryEntity> categoryMap = hsnCategoryRepository.findAll().stream()
                 .collect(Collectors.toMap(HsnCategoryEntity::getId, c -> c));
 
-        Map<String, String> lastReturnPeriodMap = gstr7FilingDetailRepository.findAll().stream()
-                .collect(Collectors.groupingBy(
-                        com.company.grc.entity.Gstr7FilingDetailEntity::getGstin,
-                        Collectors.collectingAndThen(
-                                Collectors.maxBy(java.util.Comparator.comparing(com.company.grc.entity.Gstr7FilingDetailEntity::getReturnPeriod)),
-                                opt -> opt.map(com.company.grc.entity.Gstr7FilingDetailEntity::getReturnPeriod).orElse(null)
-                        )
-                ));
+        Map<String, String> lastReturnPeriodMap = new java.util.HashMap<>();
+        List<Object[]> latestPeriodRows = gstr7FilingDetailRepository.findLatestReturnPeriodsByGstin();
+        if (latestPeriodRows != null && !latestPeriodRows.isEmpty()) {
+            for (Object[] row : latestPeriodRows) {
+                if (row != null && row.length >= 2 && row[0] != null) {
+                    lastReturnPeriodMap.put(String.valueOf(row[0]), row[1] != null ? String.valueOf(row[1]) : null);
+                }
+            }
+        } else {
+            List<com.company.grc.entity.Gstr7FilingDetailEntity> fallbackFilings = gstr7FilingDetailRepository.findAll();
+            if (fallbackFilings != null && !fallbackFilings.isEmpty()) {
+                lastReturnPeriodMap.putAll(fallbackFilings.stream()
+                        .collect(Collectors.groupingBy(
+                                com.company.grc.entity.Gstr7FilingDetailEntity::getGstin,
+                                Collectors.collectingAndThen(
+                                        Collectors.maxBy(java.util.Comparator.comparing(com.company.grc.entity.Gstr7FilingDetailEntity::getReturnPeriod)),
+                                        opt -> opt.map(com.company.grc.entity.Gstr7FilingDetailEntity::getReturnPeriod).orElse(null)
+                                )
+                        )));
+            }
+        }
 
-        List<MsmeDetailsEntity> allMsme = msmeDetailsRepository.findAll();
+        List<MsmeDetailsEntity> allMsme = loadLightMsmeEntities();
         Map<String, MsmeDetailsEntity> msmeByGstin = new java.util.HashMap<>();
         Map<String, MsmeDetailsEntity> msmeByPan = new java.util.HashMap<>();
         for (MsmeDetailsEntity m : allMsme) {
@@ -530,6 +608,42 @@ public class GrcCalculationService {
                 .collect(Collectors.toList());
     }
 
+    private List<MsmeDetailsEntity> loadLightMsmeEntities() {
+        List<MsmeDetailsRepository.MsmeLightRow> lightRows = msmeDetailsRepository.findAllLightRows();
+        if (lightRows == null || lightRows.isEmpty()) {
+            return msmeDetailsRepository.findAll();
+        }
+        List<MsmeDetailsEntity> result = new java.util.ArrayList<>(lightRows.size());
+        for (MsmeDetailsRepository.MsmeLightRow row : lightRows) {
+            if (row == null) continue;
+            result.add(MsmeDetailsEntity.builder()
+                    .gstin(row.getGstin())
+                    .panNumber(row.getPanNumber())
+                    .msmeStatus(row.getMsmeStatus())
+                    .udyamNumber(row.getUdyamNumber())
+                    .enterpriseName(row.getEnterpriseName())
+                    .enterpriseType(row.getEnterpriseType())
+                    .organizationType(row.getOrganizationType())
+                    .majorActivity(row.getMajorActivity())
+                    .dateOfIncorporation(row.getDateOfIncorporation())
+                    .dateOfCommencement(row.getDateOfCommencement())
+                    .dateOfUdyamRegistration(row.getDateOfUdyamRegistration())
+                    .socialCategory(row.getSocialCategory())
+                    .dic(row.getDic())
+                    .msmeDi(row.getMsmeDi())
+                    .state(row.getState())
+                    .district(row.getDistrict())
+                    .pincode(row.getPincode())
+                    .mobile(row.getMobile())
+                    .email(row.getEmail())
+                    .lastFetchedAt(row.getLastFetchedAt())
+                    .isManual(row.getIsManual())
+                    .rawResponseJson(row.getRawResponseJsonLight())
+                    .build());
+        }
+        return result;
+    }
+
     // ── Update / Override ─────────────────────────────────────────────────────
 
     @Transactional
@@ -617,6 +731,7 @@ public class GrcCalculationService {
                 .updatedBy("super_admin_manual")
                 .build();
         grcScoreRepository.save(scoreEntity);
+        invalidateDetailsCache();
         return getDetailsWithScore(gstin);
     }
 
@@ -668,6 +783,7 @@ public class GrcCalculationService {
                 .updatedBy(updatedBy)
                 .build();
         grcScoreRepository.save(scoreEntity);
+        invalidateDetailsCache();
     }
 
     @Transactional
@@ -681,6 +797,7 @@ public class GrcCalculationService {
         gstr7ReviewRepository.deleteByGstin(gstin);
         grcScoreRepository.deleteById(gstin);
         gstDetailsRepository.deleteById(gstin);
+        invalidateDetailsCache();
     }
 
     @Transactional

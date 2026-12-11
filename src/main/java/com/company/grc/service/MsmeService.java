@@ -49,6 +49,9 @@ public class MsmeService {
     private final ObjectMapper objectMapper = new ObjectMapper();
     private final ConcurrentHashMap<String, Object> panLocks = new ConcurrentHashMap<>();
 
+    @Autowired(required = false)
+    private org.springframework.context.ApplicationEventPublisher eventPublisher;
+
     @Autowired
     public MsmeService(
             MsmeDetailsRepository msmeDetailsRepository,
@@ -253,6 +256,9 @@ public class MsmeService {
             entity.setLastFetchedAt(LocalDateTime.now());
 
             MsmeDetailsEntity saved = msmeDetailsRepository.save(entity);
+            if (eventPublisher != null) {
+                eventPublisher.publishEvent(new DashboardCacheEvictEvent("msme_updated"));
+            }
             String logStatus = "NO".equals(parsed.msmeStatus()) ? "NO_RECORD" : "SUCCESS";
             String resultMsg = "NO".equals(parsed.msmeStatus())
                     ? "No MSME / Udyam registration found for this PAN. Result cached locally."
