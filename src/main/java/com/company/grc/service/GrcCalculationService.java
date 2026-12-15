@@ -133,10 +133,11 @@ public class GrcCalculationService {
             if (Boolean.TRUE.equals(d.getIsTrashed())) {
                 d.setIsTrashed(false);
                 gstDetailsRepository.save(d);
+                invalidateDetailsCache();
             }
         });
 
-        // Return existing score without re-calling GST API; MSME check uses DB-first and auto-fetches if missing locally
+        // Return existing data without re-calling GST/GSTR-7 APIs; MSME check uses DB-first and auto-fetches only if missing locally
         if (existingScoreOpt.isPresent()) {
             GrcScoreEntity existingScore = existingScoreOpt.get();
             return buildGrcResponse(

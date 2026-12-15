@@ -3,6 +3,7 @@ package com.company.grc.service;
 import com.company.grc.config.GrcScoreConfig;
 import com.company.grc.controller.GrcController;
 import com.company.grc.dto.ApiDto;
+import com.company.grc.exception.GlobalExceptionHandler;
 import com.company.grc.dto.MsmeDto;
 import com.company.grc.entity.GrcScoreEntity;
 import com.company.grc.entity.GstDetailsEntity;
@@ -90,7 +91,9 @@ public class GrcCalculationServiceTest {
                 Mockito.mock(EntityManager.class),
                 Mockito.mock(JdbcTemplate.class)
         );
-        mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
+        mockMvc = MockMvcBuilders.standaloneSetup(controller)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
     }
 
     @Test
@@ -668,5 +671,49 @@ public class GrcCalculationServiceTest {
 
         verify(filingRepo, never()).findAll();
         verify(msmeDetailsRepository, never()).findAll();
+    }
+
+    @Test
+    void testInvalidGstinReturnsHttp400AndSkipsAllApis() throws Exception {
+        GstFetchService realValidator = new GstFetchService(
+                gstDetailsRepository,
+                Mockito.mock(EmailService.class),
+                Mockito.mock(DeepvueApiService.class),
+                Mockito.mock(RpacpcApiService.class)
+        );
+        GrcCalculationService service = new GrcCalculationService(
+                realValidator,
+                ruleEngine,
+                grcScoreRepository,
+                gstDetailsRepository,
+                new GrcScoreConfig(),
+                Mockito.mock(PanHsnConfigRepository.class),
+                Mockito.mock(HsnCategoryRepository.class),
+                Mockito.mock(Gstr7FilingDetailRepository.class),
+                Mockito.mock(Gstr7ReviewRepository.class),
+                msmeService,
+                msmeDetailsRepository
+        );
+        GrcController strictController = new GrcController(
+                service,
+                Mockito.mock(GrcRuleConfigService.class),
+                realValidator,
+                Mockito.mock(DirectApiUpdateService.class),
+                Mockito.mock(EntityManager.class),
+                Mockito.mock(JdbcTemplate.class)
+        );
+        MockMvc strictMvc = MockMvcBuilders.standaloneSetup(strictController)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        for (String badGstin : List.of("INVALID", "00ABCDE1234F1Z5", "27ABCDE1234F0Z5")) {
+            strictMvc.perform(post("/api/grc/calculate")
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"gstin\":\"" + badGstin + "\"}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(jsonPath("$.error").value(true));
+        }
+
+        verify(msmeService, never()).getMsmeDetails(anyString(), anyBoolean(), anyBoolean());
     }
 }

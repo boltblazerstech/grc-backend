@@ -27,7 +27,8 @@ import java.util.Optional;
 public class GstFetchService {
 
     private static final java.util.regex.Pattern GSTIN_PATTERN = java.util.regex.Pattern
-            .compile("^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]Z[0-9A-Z]$", java.util.regex.Pattern.CASE_INSENSITIVE);
+            .compile("^(?:0[1-9]|[12][0-9]|3[0-8]|97|99)[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$",
+                    java.util.regex.Pattern.CASE_INSENSITIVE);
 
     private final GstDetailsRepository gstDetailsRepository;
     private final EmailService emailService;

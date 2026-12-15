@@ -132,7 +132,7 @@ public class GrcController {
         }
 
         return ResponseEntity.ok("Processed " + request.getGstins().size()
-                + " GSTIN(s). New entries created with default score; existing entries left unchanged.");
+                + " GSTIN(s): returned stored database records where available, and fetched/stored GST, GSTR-1, GSTR-3B, GSTR-7 & MSME details for new GSTINs.");
     }
 
     @DeleteMapping("/details/{gstin}")
